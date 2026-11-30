@@ -272,7 +272,7 @@ label.check { flex-direction: row; align-items: center; gap: 8px; align-self: en
   grid-template-columns: 44px minmax(200px, 1.6fr) 80px minmax(180px, 1.2fr) 90px 80px 96px 120px;
   grid-template-areas:
     "chk name size prog speed eta status act"
-    "chk name err  err   err   err  err    act";
+    "chk name err  err   err   err  status act";
 }
 .thead { position: sticky; top: 0; z-index: 1; background: #fafbfc; border-bottom: 1px solid var(--line); }
 /* 列名一律居中，盖过 .num 的右对齐 */
