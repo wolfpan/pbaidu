@@ -5,7 +5,8 @@ export const DEFAULT_APP_FOLDER = '/apps/pbaidu';
 export const SAME_NAME_POLICIES = ['skip-if-same', 'skip', 'rename', 'overwrite'];
 
 export const DEFAULTS = {
-  host: '127.0.0.1',
+  // 默认对所有网卡开放，配合访问密码使用；只想本机访问时改成 127.0.0.1
+  host: '0.0.0.0',
   port: 8265,
   appFolder: DEFAULT_APP_FOLDER,
   downloadDir: '',

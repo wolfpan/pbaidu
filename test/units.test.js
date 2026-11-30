@@ -68,7 +68,7 @@ test('配置归一化：越界值被夹到范围内，连接数不超过上限',
   assert.ok(cfg.fileConcurrency * cfg.chunkConcurrency <= cfg.maxConnections);
   assert.equal(cfg.chunkSizeMB, 4);
   assert.equal(cfg.sameNamePolicy, 'skip-if-same');
-  assert.equal(cfg.host, '127.0.0.1');
+  assert.equal(cfg.host, '0.0.0.0');
   assert.equal(publicSettings({ ...cfg, secretKey: 's3cret', passwordHash: 'h' }).secretKey, undefined);
   assert.equal(publicSettings({ ...cfg, secretKey: 's3cret', passwordHash: 'h' }).secretKeySet, true);
 });

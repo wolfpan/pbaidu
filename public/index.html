@@ -274,7 +274,7 @@
           <label>端口（重启后生效）<input name="port" type="number" min="1" max="65535"></label>
           <label>访问密码（监听非本机地址时必填）<input name="password" type="password" autocomplete="new-password" placeholder="留空保持不变"></label>
         </div>
-        <p class="hint">默认只监听 127.0.0.1，仅本机可访问，不需要密码。改成 0.0.0.0 对外开放时必须设置密码，并建议前置 HTTPS 反向代理。</p>
+        <p class="hint">默认监听 0.0.0.0，局域网内的设备都能访问，必须设置密码（未设置时首次启动会自动生成并打印在控制台）。改成 127.0.0.1 则仅本机可访问，不需要密码。对公网开放时建议前置 HTTPS 反向代理。</p>
       </section>
 
       <div class="form-foot">
