@@ -268,7 +268,8 @@ label.check { flex-direction: row; align-items: center; gap: 8px; align-self: en
 
 .tgrid {
   display: grid; align-items: center; padding: 0 8px;
-  grid-template-columns: 44px minmax(200px, 1.6fr) 80px minmax(180px, 1.2fr) 90px 80px 96px 80px;
+  /* 操作列要放得下「重试 + 暂停」两个按钮（含触屏加宽后的尺寸），避免溢出压到状态列 */
+  grid-template-columns: 44px minmax(200px, 1.6fr) 80px minmax(180px, 1.2fr) 90px 80px 96px 120px;
   grid-template-areas:
     "chk name size prog speed eta status act"
     "chk name err  err   err   err  err    act";
@@ -556,7 +557,7 @@ label.check { flex-direction: row; align-items: center; gap: 8px; align-self: en
 /* 中等宽度（iPad 竖屏、小窗口）：任务改为紧凑行，大小/速度/剩余并入文件名下方 */
 @media (max-width: 1099px) {
   .tgrid {
-    grid-template-columns: 44px minmax(0, 1.6fr) minmax(150px, 1fr) 96px 80px;
+    grid-template-columns: 44px minmax(0, 1.6fr) minmax(150px, 1fr) 96px 120px;
     grid-template-areas:
       "chk name prog status act"
       "chk meta prog status act"

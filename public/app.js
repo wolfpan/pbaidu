@@ -598,7 +598,7 @@ function updateRow(tr, task) {
   err.classList.toggle('wait', retrying || (!task.error && (!!task.waitReason || task.status === 'skipped')));
   $('.actions', tr).innerHTML = actionsFor(task)
     .filter((a) => ROW_ACTIONS.has(a))
-    .map((a) => `<button class="btn sm" type="button" data-act="${a}">${a === 'retry' && task.status === 'queued' ? '立即重试' : ACTION_LABEL[a]}</button>`)
+    .map((a) => `<button class="btn sm" type="button" data-act="${a}">${ACTION_LABEL[a]}</button>`)
     .join('');
   drawChunks($('.chunks', tr), p);
 }
