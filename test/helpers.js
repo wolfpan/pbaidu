@@ -41,10 +41,12 @@ function writeSlow(res, buf) {
  *   /expire         第一次返回 errno=31360 的 JSON，之后 302 → /data
  *   /flaky          每个 Range 第一次在 halfway 断开，第二次正常
  *   /forbidden      返回 errno=20020 的 JSON
+ *   /fail?times=K&to=N  前 K 次返回 errno=20020 的 JSON（引擎不重试这类错误，任务级失败），之后 302 → /data?id=N
  */
 export async function startMockServer(payloads) {
   const served = [];
   const flakySeen = new Set();
+  const failHits = new Map();
   let expireHits = 0;
 
   const server = http.createServer((req, res) => {
@@ -77,6 +79,20 @@ export async function startMockServer(payloads) {
     if (url.pathname === '/forbidden') {
       record(200);
       json(200, { errno: 20020, errmsg: 'path not allowed' });
+      return;
+    }
+    if (url.pathname === '/fail') {
+      const key = url.searchParams.get('key') ?? '';
+      const hits = (failHits.get(key) ?? 0) + 1;
+      failHits.set(key, hits);
+      if (hits <= Number(url.searchParams.get('times') ?? 0)) {
+        record(200);
+        json(200, { errno: 20020, errmsg: 'path not allowed' });
+        return;
+      }
+      record(302);
+      res.writeHead(302, { Location: `/data?id=${url.searchParams.get('to') ?? 0}` });
+      res.end();
       return;
     }
 

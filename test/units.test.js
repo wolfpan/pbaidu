@@ -73,6 +73,13 @@ test('配置归一化：越界值被夹到范围内，连接数不超过上限',
   assert.equal(publicSettings({ ...cfg, secretKey: 's3cret', passwordHash: 'h' }).secretKeySet, true);
 });
 
+test('任务自动重试次数：默认 3，越界夹到 0–20', () => {
+  assert.equal(normalizeConfig({}).taskRetries, 3);
+  assert.equal(normalizeConfig({ taskRetries: 99 }).taskRetries, 20);
+  assert.equal(normalizeConfig({ taskRetries: -1 }).taskRetries, 0);
+  assert.equal(normalizeConfig({ taskRetries: 'abc' }).taskRetries, 3);
+});
+
 test('应用目录：只允许访问根目录及其子路径', () => {
   assert.equal(normalizeAppFolder('apps\\pbaidu/'), '/apps/pbaidu');
   assert.equal(normalizeAppFolder('/'), '/');

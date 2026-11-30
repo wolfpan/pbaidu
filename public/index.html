@@ -103,7 +103,7 @@
         <div class="stat"><div class="stat-v" id="stQueued">0</div><div class="stat-l">排队</div></div>
         <div class="stat"><div class="stat-v" id="stPaused">0</div><div class="stat-l">已暂停</div></div>
         <div class="stat"><div class="stat-v" id="stDone">0</div><div class="stat-l">已完成</div></div>
-        <div class="stat"><div class="stat-v" id="stFailed">0</div><div class="stat-l">失败</div></div>
+        <div class="stat"><div class="stat-v" id="stFailed" title="含失败后正在等待自动重试的任务">0</div><div class="stat-l">失败</div></div>
       </div>
       <div class="summary-actions">
         <button class="btn" id="btnOpenDir" type="button">打开下载目录</button>
@@ -125,7 +125,7 @@
           <option value="downloading">下载中</option>
           <option value="queued">排队中</option>
           <option value="paused">已暂停</option>
-          <option value="failed">失败</option>
+          <option value="failed">失败 / 待重试</option>
           <option value="done">已完成</option>
           <option value="skipped">已跳过</option>
         </select>
@@ -252,8 +252,10 @@
             </select>
           </label>
           <label>分块失败重试次数<input name="chunkRetries" type="number" min="0" max="20"></label>
+          <label>任务失败自动重试次数<input name="taskRetries" type="number" min="0" max="20"></label>
           <label class="check"><input name="verifyMd5" type="checkbox"> 下载后校验 MD5（仅提示）</label>
         </div>
+        <p class="hint">任务失败后自动重新排队：次数之内尽快再试；超过次数后排到队尾，先下完其它任务再继续重试，直到成功（间隔逐次加长，最长 30 分钟一次）。填 0 表示失败后直接排到队尾。</p>
       </section>
 
       <section class="fs">

@@ -48,7 +48,7 @@ const SECURITY_HEADERS = {
 /** 允许写入配置文件的字段，防止接口被用来塞入任意内容。 */
 const SETTING_KEYS = [
   'appKey', 'secretKey', 'appFolder', 'downloadDir', 'fileConcurrency', 'chunkConcurrency', 'maxConnections',
-  'chunkSizeMB', 'speedLimitKBps', 'sameNamePolicy', 'verifyMd5', 'chunkRetries', 'apiMinIntervalSec',
+  'chunkSizeMB', 'speedLimitKBps', 'sameNamePolicy', 'verifyMd5', 'chunkRetries', 'taskRetries', 'apiMinIntervalSec',
   'listallMinIntervalSec', 'apiCooldownMin', 'host', 'port',
 ];
 

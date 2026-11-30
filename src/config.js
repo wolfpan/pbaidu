@@ -21,6 +21,8 @@ export const DEFAULTS = {
   sameNamePolicy: 'skip-if-same',
   verifyMd5: false,
   chunkRetries: 5,
+  // 任务级自动重试：失败后重新排队，次数之内尽快重试；超过后排到队尾，等其它任务完成再继续重试
+  taskRetries: 3,
   // 官方未公开频控数值，这里取保守值：xpan 接口 ≥1 秒一次，listall 官方建议 ≤8–10 次/分钟
   apiMinIntervalSec: 1,
   listallMinIntervalSec: 7,
@@ -69,6 +71,7 @@ export function normalizeConfig(raw = {}, { dataDir } = {}) {
   cfg.verifyMd5 = cfg.verifyMd5 === true || cfg.verifyMd5 === 'true' || cfg.verifyMd5 === 1;
   if (!SAME_NAME_POLICIES.includes(cfg.sameNamePolicy)) cfg.sameNamePolicy = DEFAULTS.sameNamePolicy;
   cfg.chunkRetries = clampInt(cfg.chunkRetries, 0, 20, DEFAULTS.chunkRetries);
+  cfg.taskRetries = clampInt(cfg.taskRetries, 0, 20, DEFAULTS.taskRetries);
   cfg.apiMinIntervalSec = seconds(cfg.apiMinIntervalSec, DEFAULTS.apiMinIntervalSec);
   cfg.listallMinIntervalSec = seconds(cfg.listallMinIntervalSec, DEFAULTS.listallMinIntervalSec);
   cfg.apiCooldownMin = clampInt(cfg.apiCooldownMin, 1, 24 * 60, DEFAULTS.apiCooldownMin);

@@ -481,12 +481,31 @@ const BULK_DONE = { pause: '已暂停', resume: '已继续', retry: '已重新�
 const rowMap = new Map();
 // 行内不放「删除」：删除只能先勾选任务，再在底部的浮动操作条里做
 const ROW_ACTIONS = new Set(['pause', 'resume', 'retry']);
+/** 失败后正在等待自动重试的任务：状态仍是排队中。「等待授权」不算，它卡在授权上而不是重试上。 */
+const isRetrying = (t) => t.status === 'queued' && t.retries > 0 && !t.waitReason;
+/** 重试次数已用完、被排到队尾的任务。 */
+const isDeferred = (t) => isRetrying(t) && t.retries > (state.settings?.taskRetries ?? 0);
+const fmtClock = (ms) => new Date(ms).toLocaleTimeString('zh-CN', { hour12: false });
+
+/** 等待自动重试的任务的备注：失败原因，以及第几次重试 / 是否已排到队尾。 */
+function retryNote(task) {
+  const pending = task.retryAt > Date.now();
+  let info;
+  if (isDeferred(task)) {
+    info = `已失败 ${task.retries} 次，排到队尾${pending ? `，${fmtClock(task.retryAt)} 后再试` : '，等其它任务完成后再试'}`;
+  } else {
+    info = `第 ${task.retries}/${state.settings?.taskRetries ?? 0} 次自动重试${pending ? `，${fmtClock(task.retryAt)} 再试` : ''}`;
+  }
+  return task.error ? `${task.error}；${info}` : info;
+}
 
 function actionsFor(task) {
   switch (task.status) {
     case 'downloading':
-    case 'queued':
       return ['pause', 'remove'];
+    case 'queued':
+      // 等待自动重试的可以立即再试，不必等退避时间
+      return isRetrying(task) ? ['retry', 'pause', 'remove'] : ['pause', 'remove'];
     case 'paused':
       return ['resume', 'remove'];
     case 'failed':
@@ -508,14 +527,19 @@ function visibleTasks() {
   const list = [...state.tasks.values()].filter((t) => {
     if (filter === 'unfinished') {
       if (!UNFINISHED.has(t.status)) return false;
+    } else if (filter === 'failed') {
+      // 失败不再终结任务：失败后等待自动重试的也列在这里
+      if (t.status !== 'failed' && !isRetrying(t)) return false;
     } else if (filter !== 'all' && t.status !== filter) return false;
     return !q || t.path.toLowerCase().includes(q);
   });
   const byStatus = (a, b) => (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9);
   const byCreated = (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id);
+  // 与服务端的调度顺序一致：排到队尾的排在其它任务之后
+  const byQueue = (a, b) => Number(isDeferred(a)) - Number(isDeferred(b)) || byCreated(a, b);
   const compare = {
-    default: (a, b) => byStatus(a, b) || byCreated(a, b),
-    status: (a, b) => byStatus(a, b) || byCreated(a, b),
+    default: (a, b) => byStatus(a, b) || byQueue(a, b),
+    status: (a, b) => byStatus(a, b) || byQueue(a, b),
     name: (a, b) => a.name.localeCompare(b.name, 'zh-CN') || byCreated(a, b),
     size: (a, b) => a.size - b.size || byCreated(a, b),
     progress: (a, b) => progressOf(a) - progressOf(b) || byCreated(a, b),
@@ -541,9 +565,12 @@ function buildRow() {
 
 function updateRow(tr, task) {
   const p = task.progress ?? {};
+  const retrying = isRetrying(task);
   const sig = JSON.stringify([
     task.name, task.relDir, task.size, task.status, task.error, task.waitReason, task.reason, task.md5Check, task.finalPath,
     p.downloaded, p.speed, p.chunksDone, p.chunkCount, p.inflight?.length, p.bitmapHex,
+    // 重试备注依赖重试次数、重试时间和设置里的次数上限，文本变了才需要重画
+    retrying ? retryNote(task) : '',
   ]);
   if (tr._sig === sig) return;
   tr._sig = sig;
@@ -564,12 +591,15 @@ function updateRow(tr, task) {
   $('.speed', tr).textContent = running ? fmtSpeed(p.speed) : '';
   $('.eta', tr).textContent = running ? fmtEta(task) : '';
   const status = $('.status', tr);
-  status.textContent = STATUS_LABEL[task.status] ?? task.status;
-  status.className = `status ${task.status}`;
+  status.textContent = retrying ? '待重试' : (STATUS_LABEL[task.status] ?? task.status);
+  status.className = `status ${task.status}${retrying ? ' retrying' : ''}`;
   const err = $('.err', tr);
-  err.textContent = task.error || task.waitReason || task.reason || '';
-  err.classList.toggle('wait', !task.error && (!!task.waitReason || task.status === 'skipped'));
-  $('.actions', tr).innerHTML = actionsFor(task).filter((a) => ROW_ACTIONS.has(a)).map((a) => `<button class="btn sm" type="button" data-act="${a}">${ACTION_LABEL[a]}</button>`).join('');
+  err.textContent = retrying ? retryNote(task) : (task.error || task.waitReason || task.reason || '');
+  err.classList.toggle('wait', retrying || (!task.error && (!!task.waitReason || task.status === 'skipped')));
+  $('.actions', tr).innerHTML = actionsFor(task)
+    .filter((a) => ROW_ACTIONS.has(a))
+    .map((a) => `<button class="btn sm" type="button" data-act="${a}">${a === 'retry' && task.status === 'queued' ? '立即重试' : ACTION_LABEL[a]}</button>`)
+    .join('');
   drawChunks($('.chunks', tr), p);
 }
 
@@ -741,8 +771,10 @@ function renderStats() {
   $('#stPaused').textContent = s.paused ?? 0;
   $('#stDone').textContent = s.done ?? 0;
   const failed = $('#stFailed');
-  failed.textContent = s.failed ?? 0;
-  failed.classList.toggle('bad', (s.failed ?? 0) > 0);
+  // 失败不再终结任务：失败后等待自动重试的也算进来，一眼能看出有几个任务出了问题
+  const failedCount = (s.failed ?? 0) + (s.retrying ?? 0);
+  failed.textContent = failedCount;
+  failed.classList.toggle('bad', failedCount > 0);
   // 远程访问时服务端不允许打开本机目录，按钮也就没有意义
   const remote = state.loopbackOnly === false;
   $('#btnOpenDir').hidden = remote;
@@ -1247,7 +1279,7 @@ function stepPreview(step) {
 }
 
 /* ---------- 设置 ---------- */
-const NUMERIC = new Set(['port', 'fileConcurrency', 'chunkConcurrency', 'maxConnections', 'chunkSizeMB', 'speedLimitKBps', 'chunkRetries', 'apiMinIntervalSec', 'listallMinIntervalSec', 'apiCooldownMin']);
+const NUMERIC = new Set(['port', 'fileConcurrency', 'chunkConcurrency', 'maxConnections', 'chunkSizeMB', 'speedLimitKBps', 'chunkRetries', 'taskRetries', 'apiMinIntervalSec', 'listallMinIntervalSec', 'apiCooldownMin']);
 
 function fillSettings() {
   const s = state.settings;
@@ -1380,6 +1412,7 @@ function connectEvents() {
     state.settings = settings;
     fillSettings();
     renderAuth();
+    renderTasks(); // 重试次数上限变了，队尾的归属和备注也跟着变
   });
   on('log', (line) => pushLogs([line]));
   on('expand', (job) => {

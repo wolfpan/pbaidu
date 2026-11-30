@@ -17,7 +17,7 @@ const waitFor = async (predicate, timeoutMs = 10_000, label = '条件') => {
   }
 };
 
-async function setup({ count = 0, bytes = 100_000, filemetasImpl, walkImpl, authImpl, config = {} } = {}) {
+async function setup({ count = 0, bytes = 100_000, filemetasImpl, walkImpl, authImpl, config = {}, retryDelay } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pbaidu-queue-'));
   const payloads = Array.from({ length: count }, () => randomBuffer(bytes));
   const mock = await startMockServer(payloads);
@@ -44,6 +44,7 @@ async function setup({ count = 0, bytes = 100_000, filemetasImpl, walkImpl, auth
       chunkConcurrency: 2,
       chunkSizeMB: 32,
       chunkRetries: 2,
+      taskRetries: 3,
       sameNamePolicy: 'skip-if-same',
       verifyMd5: false,
       ...config,
@@ -53,6 +54,8 @@ async function setup({ count = 0, bytes = 100_000, filemetasImpl, walkImpl, auth
     log,
     emit: (event, data) => events.push({ event, data }),
     file: path.join(dir, 'tasks.json'),
+    // 不传则用真实退避（5 秒起）；测试里换成固定或极短的间隔
+    retryDelay,
   };
   const queue = new TaskQueue(queueArgs);
   const entry = (i, extra = {}) => ({
@@ -230,6 +233,195 @@ test('任务队列：重启后把"下载中"的任务重新排队，由引擎续
     revived.kick();
     await waitFor(() => ['done', 'skipped'].includes(revived.tasks[0].status), 10_000, '恢复后完成');
     assert.equal(revived.stats().failed, 0);
+    await revived.stop();
+  } finally {
+    await close();
+  }
+});
+
+/* ---------- 失败自动重试 ---------- */
+
+const single = (i = 0) => ({ fsId: String(i), path: `/apps/pbaidu/f${i}.bin`, size: 100_000 });
+
+test('任务队列：失败的任务自动重试，次数之内原地重试，成功后计数清零', async () => {
+  const { queue, events, close, mock } = await setup({
+    count: 1,
+    retryDelay: () => 30,
+    filemetasImpl: async (ids, m) => [{ fsId: ids[0], dlink: `${m.baseUrl}/fail?times=2&to=0` }],
+  });
+  try {
+    await queue.addItems([single()]);
+    // 队列里只有这一个任务：两次重新开始都只能由"到点唤醒"触发
+    await waitFor(() => queue.stats().done === 1, 10_000, '重试后完成');
+    assert.equal(mock.served.filter((s) => s.path === '/fail' && s.status === 200).length, 2, '前两次失败');
+    assert.equal(mock.served.filter((s) => s.path === '/fail' && s.status === 302).length, 1, '第三次成功');
+    // 等待重试期间任务仍是排队中，带上第几次重试和何时再试
+    const waiting = events.filter((e) => e.event === 'task' && e.data.status === 'queued' && e.data.retries > 0);
+    assert.deepEqual([...new Set(waiting.map((e) => e.data.retries))], [1, 2]);
+    assert.ok(waiting.every((e) => e.data.retryAt > 0 && /errno=20020/.test(e.data.error)));
+    assert.ok(events.some((e) => e.event === 'stats' && e.data.retrying === 1 && e.data.queued === 1));
+    assert.equal(queue.tasks[0].retries, 0);
+    assert.equal(queue.tasks[0].retryAt, 0);
+    assert.equal(queue.tasks[0].error, null);
+  } finally {
+    await close();
+  }
+});
+
+test('任务队列：超过重试次数后排到队尾，其它任务完成后再继续重试', async () => {
+  const { queue, close, mock } = await setup({
+    count: 3,
+    config: { fileConcurrency: 1, taskRetries: 1 },
+    retryDelay: () => 0,
+    filemetasImpl: async (ids, m) =>
+      ids.map((id) => ({ fsId: id, dlink: id === '0' ? `${m.baseUrl}/fail?times=3&to=0` : `${m.baseUrl}/redir?to=${id}` })),
+  });
+  try {
+    await queue.addItems([single(0), single(1), single(2)]);
+    // 同一批任务的添加时间相同、id 随机：固定成 0 < 1 < 2，调度顺序才可预期
+    const [a, b, c] = queue.tasks;
+    c.createdAt -= 1000;
+    b.createdAt -= 2000;
+    a.createdAt -= 3000;
+    await waitFor(() => queue.stats().done === 3, 15_000, '全部完成');
+    // 0 第 1 次失败后在原地立刻重试；第 2 次失败已超过次数，排到 1、2 之后；
+    // 1、2 下完后 0 再试两次，第 4 次成功
+    const order = mock.served.filter((s) => s.path === '/fail' || s.path === '/redir').map((s) => `${s.path}:${s.status}`);
+    assert.deepEqual(order, ['/fail:200', '/fail:200', '/redir:302', '/redir:302', '/fail:200', '/fail:302']);
+    assert.equal(queue.stats().failed, 0);
+    assert.ok(queue.tasks.every((t) => t.status === 'done' && t.retries === 0));
+  } finally {
+    await close();
+  }
+});
+
+test('任务队列：排到队尾的任务按退避时间自动重试', async () => {
+  const delays = [];
+  const { queue, close, mock } = await setup({
+    count: 1,
+    config: { taskRetries: 1 },
+    // 每次失败的等待时间逐次加长，记下来核对
+    retryDelay: (retries) => {
+      delays.push(retries);
+      return 25 * 2 ** retries;
+    },
+    filemetasImpl: async (ids, m) => [{ fsId: ids[0], dlink: `${m.baseUrl}/fail?times=3&to=0` }],
+  });
+  try {
+    await queue.addItems([single()]);
+    await waitFor(() => queue.stats().done === 1, 10_000, '重试到成功');
+    assert.deepEqual(delays, [1, 2, 3], '第 1 次在次数内，后两次排到队尾');
+    assert.equal(mock.served.filter((s) => s.path === '/fail').length, 4);
+  } finally {
+    await close();
+  }
+});
+
+test('任务队列：手动「重试」清零自动重试计数，不必等到退避时间', async () => {
+  const { queue, close, mock } = await setup({
+    count: 1,
+    config: { taskRetries: 0 },
+    retryDelay: () => 3_600_000, // 一小时后才会自动重试
+    filemetasImpl: async (ids, m) => [{ fsId: ids[0], dlink: `${m.baseUrl}/fail?times=99&to=0` }],
+  });
+  try {
+    await queue.addItems([single()]);
+    await waitFor(() => queue.tasks[0].retries === 1, 5000, '失败一次');
+    const task = queue.tasks[0];
+    assert.equal(task.status, 'queued', '失败不再直接判为失败');
+    assert.ok(task.retryAt > Date.now());
+    assert.equal(queue.stats().retrying, 1);
+
+    const hits = () => mock.served.filter((s) => s.path === '/fail').length;
+    const before = hits();
+    queue.action(task.id, 'retry');
+    assert.equal(task.retries, 0);
+    assert.equal(task.retryAt, 0);
+    await waitFor(() => task.retries === 1, 5000, '立即重试后再次失败');
+    assert.equal(hits(), before + 1);
+  } finally {
+    await close();
+  }
+});
+
+test('任务队列：取不到下载地址的任务自动重试，不再直接判为失败', async () => {
+  let metas = 0;
+  const { queue, close } = await setup({
+    count: 1,
+    config: { taskRetries: 2 },
+    retryDelay: () => 20,
+    filemetasImpl: async (ids, m) => {
+      metas += 1;
+      // 前两次查不到下载地址（比如网盘列表还没同步），第三次才有
+      return metas <= 2 ? [{ fsId: ids[0] }] : [{ fsId: ids[0], dlink: `${m.baseUrl}/redir?to=0` }];
+    },
+  });
+  try {
+    await queue.addItems([single()]);
+    await waitFor(() => queue.stats().done === 1, 10_000, '拿到下载地址后完成');
+    assert.equal(metas, 3);
+    assert.equal(queue.stats().failed, 0);
+  } finally {
+    await close();
+  }
+});
+
+test('任务队列：重试途中失去授权：按「等待授权」处理，不计为一次失败，授权后继续', async () => {
+  let queue;
+  let reauthorized = false;
+  const ctx = await setup({
+    count: 1,
+    config: { taskRetries: 0 },
+    retryDelay: () => 0,
+    filemetasImpl: async (ids, m) => [{ fsId: ids[0], dlink: `${m.baseUrl}/fail?times=1&to=0` }],
+    // 第一次尝试令牌正常（任务失败一次）；第二次尝试时授权失效，直到测试放行
+    authImpl: {
+      ensureFreshToken: async () => {
+        if (queue.tasks[0]?.retries >= 1 && !reauthorized) throw new NeedsAuthError();
+        return 'tok';
+      },
+    },
+  });
+  queue = ctx.queue;
+  try {
+    await queue.addItems([single()]);
+    await waitFor(() => queue.stats().holding, 5000, '等待授权');
+    const task = queue.tasks[0];
+    assert.equal(task.waitReason, '等待授权');
+    assert.equal(task.retries, 1, '授权失效不算一次失败');
+    assert.equal(task.status, 'queued');
+    assert.equal(queue.stats().retrying, 0, '它卡在授权上，不是在等重试');
+    assert.equal(queue.stats().failed, 0);
+
+    reauthorized = true;
+    queue.releaseHold();
+    await waitFor(() => queue.stats().done === 1, 10_000, '授权后完成');
+    assert.equal(task.retries, 0);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('任务队列：自动重试的次数和等待时间在重启后保留', async () => {
+  const { queue, close, tasksFile, reopen } = await setup({
+    count: 1,
+    config: { taskRetries: 0 },
+    retryDelay: () => 3_600_000,
+    filemetasImpl: async (ids, m) => [{ fsId: ids[0], dlink: `${m.baseUrl}/fail?times=99&to=0` }],
+  });
+  try {
+    await queue.addItems([single()]);
+    await waitFor(() => queue.tasks[0].retries === 1, 5000, '失败并排到队尾');
+    await queue.stop();
+    const persisted = JSON.parse(await fs.readFile(tasksFile, 'utf8'));
+    assert.equal(persisted.tasks[0].retries, 1);
+    assert.ok(persisted.tasks[0].retryAt > Date.now());
+
+    const revived = reopen();
+    await revived.load();
+    assert.equal(revived.tasks[0].status, 'queued');
+    assert.equal(revived.tasks[0].retries, 1);
+    assert.equal(revived.tasks[0].retryAt, persisted.tasks[0].retryAt);
     await revived.stop();
   } finally {
     await close();

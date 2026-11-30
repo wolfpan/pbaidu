@@ -3,7 +3,7 @@ import path from 'node:path';
 import { NeedsAuthError } from '../auth/manager.js';
 import { isUnderFolder } from '../config.js';
 import { createDebouncedSaver, readJson, writeJsonAtomic } from '../store/jsonStore.js';
-import { formatBytes, isAbort, looksLikeMd5, randomId } from '../util.js';
+import { backoffMs, formatBytes, isAbort, looksLikeMd5, randomId } from '../util.js';
 import { DownloadError } from './errors.js';
 import { FileDownload, PART_EXT } from './engine.js';
 import { SpeedLimiter } from './limiter.js';
@@ -14,6 +14,21 @@ const DLINK_TTL_MS = 8 * 3600_000 - 5 * 60_000; // 官方 dlink 有效期 8 小�
 const FILEMETAS_BATCH = 100; // 官方：filemetas 每次最多 100 个 fsid
 const RETRY_HOLD_MS = 60_000;
 const PROGRESS_SAVE_MS = 10_000;
+const TASK_RETRY_BASE_MS = 5_000; // 任务级重试间隔：5 秒起指数退避
+const TASK_RETRY_MAX_MS = 30 * 60_000; // 最长 30 分钟一次，直到成功或用户干预
+
+/**
+ * 任务失败后第 retries 次重试前等待多久（带抖动）。
+ * 原地重试与排到队尾后的重试用同一条曲线：5 秒、10 秒、20 秒……封顶 30 分钟。
+ */
+function taskRetryDelayMs(retries) {
+  return backoffMs(TASK_RETRY_BASE_MS, retries - 1, TASK_RETRY_MAX_MS);
+}
+
+/** 排队顺序：重试次数内的任务按添加时间（失败后尽快再轮到）；超过次数的排在所有任务之后。 */
+function byQueueOrder(limit) {
+  return (a, b) => Number(a.retries > limit) - Number(b.retries > limit) || a.createdAt - b.createdAt || a.id.localeCompare(b.id);
+}
 
 export function emptyProgress() {
   return { downloaded: 0, chunkSize: 0, chunkCount: 0, chunksDone: 0, inflight: [], bitmapHex: '', speed: 0 };
@@ -49,6 +64,8 @@ export function newTask(entry, rootLen) {
     error: null,
     waitReason: null,
     reason: null,
+    retries: 0, // 连续自动重试的次数；成功或用户手动继续/重试后清零
+    retryAt: 0, // 最早可以再次开始的时间；0 表示不等待
     createdAt: Date.now(),
     startedAt: null,
     finishedAt: null,
@@ -70,13 +87,14 @@ export function newTask(entry, rootLen) {
 export class TaskQueue {
   #engineCtx;
 
-  constructor({ config, files, auth, log, emit, file }) {
+  constructor({ config, files, auth, log, emit, file, retryDelay = taskRetryDelayMs }) {
     this.config = config;
     this.files = files;
     this.auth = auth;
     this.log = log;
     this.emit = emit;
     this.file = file;
+    this.retryDelay = retryDelay; // 测试里可替换为固定/极短的间隔
     this.speed = new SpeedLimiter();
     // 必须在 this.speed 等字段就绪之后再构建（类字段会在构造函数体之前初始化）
     this.#engineCtx = this.#makeEngineCtx();
@@ -88,6 +106,8 @@ export class TaskQueue {
     this.holdUntil = 0;
     this.holdReason = null;
     this.holdTimer = null;
+    this.retryTimer = null;
+    this.retryTimerAt = 0;
     this.saveTimer = null;
     this.tickScheduled = false;
     this.ticking = false;
@@ -134,6 +154,9 @@ export class TaskQueue {
     this.tasks = Array.isArray(data?.tasks) ? data.tasks : [];
     for (const t of this.tasks) {
       if (!t.progress) t.progress = emptyProgress();
+      // 旧版本保存的任务没有自动重试字段
+      t.retries ??= 0;
+      t.retryAt ??= 0;
       // 上次运行中被中断的任务：重新排队，引擎会按断点位图续传
       if (t.status === 'downloading') t.status = 'queued';
       t.partialPath = null;
@@ -183,6 +206,8 @@ export class TaskQueue {
         error: null,
         waitReason: null,
         reason: null,
+        retries: 0,
+        retryAt: 0,
         finishedAt: null,
         progress: emptyProgress(),
         md5Check: null,
@@ -271,16 +296,19 @@ export class TaskQueue {
       const limit = this.config.fileConcurrency;
       for (let guard = 0; guard < 200; guard += 1) {
         if (this.active.size >= limit) return;
-        const waiting = this.tasks
-          .filter((t) => t.status === 'queued')
-          .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
-        if (!waiting.length) return;
+        const waiting = this.tasks.filter((t) => t.status === 'queued');
+        // 等待重试的任务：到点后再回来领取，期间不需要别的事件来触发调度
+        this.#scheduleRetries(waiting);
+        const now = Date.now();
+        // 重试次数内的任务排在前面尽快再试；超过次数的排到最后，不挡住其它任务
+        const due = waiting.filter((t) => t.retryAt <= now).sort(byQueueOrder(this.config.taskRetries));
+        if (!due.length) return;
 
-        const ready = waiting.filter(hasValidDlink);
+        const ready = due.filter(hasValidDlink);
         if (!ready.length) {
           // 没有现成 dlink：一次最多批量取 100 个，尽量少调接口
           try {
-            await this.#fetchDlinks(waiting.slice(0, FILEMETAS_BATCH));
+            await this.#fetchDlinks(due.slice(0, FILEMETAS_BATCH));
           } catch (err) {
             this.#hold(err);
             return;
@@ -297,22 +325,51 @@ export class TaskQueue {
     }
   }
 
+  /** 等待重试的任务里最早的一个到点时，唤醒一次调度。 */
+  #scheduleRetries(waiting) {
+    const now = Date.now();
+    let next = 0;
+    for (const t of waiting) {
+      if (t.retryAt > now && (!next || t.retryAt < next)) next = t.retryAt;
+    }
+    if (!next) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+      this.retryTimerAt = 0;
+      return;
+    }
+    // 已有定时器不晚于需要的时刻：让它到点后重新计算即可
+    if (this.retryTimer && this.retryTimerAt <= next) return;
+    clearTimeout(this.retryTimer);
+    this.retryTimerAt = next;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      this.retryTimerAt = 0;
+      this.kick();
+    }, Math.min(next - now, 2 ** 31 - 1));
+    this.retryTimer.unref?.();
+  }
+
   async #fetchDlinks(batch) {
     const metas = await this.files.filemetas(batch.map((t) => t.fsId));
     const byId = new Map(metas.map((m) => [m.fsId, m]));
+    let failed = 0;
     for (const t of batch) {
       const meta = byId.get(t.fsId);
-      if (meta?.dlink) {
-        t.dlink = meta.dlink;
-        t.dlinkExpiresAt = Date.now() + DLINK_TTL_MS;
-        if (looksLikeMd5(meta.md5)) t.md5 = meta.md5;
-      } else {
-        t.status = 'failed';
-        t.finishedAt = Date.now();
-        t.error = '无法获取下载地址（文件可能已被删除，或不在应用授权目录内）';
-        this.log.error(`无法获取下载地址：${t.path}`);
+      if (!meta?.dlink) {
+        this.#fail(t, new DownloadError('无法获取下载地址（文件可能已被删除，或不在应用授权目录内）', 'fatal'));
         this.#emitTask(t);
+        failed += 1;
+        continue;
       }
+      t.dlink = meta.dlink;
+      t.dlinkExpiresAt = Date.now() + DLINK_TTL_MS;
+      if (looksLikeMd5(meta.md5)) t.md5 = meta.md5;
+    }
+    // 这条路径不经过 #start 的收尾：状态变化要在这里推给界面并落盘
+    if (failed) {
+      this.emit('stats', this.stats());
+      this.saver.schedule();
     }
   }
 
@@ -351,6 +408,7 @@ export class TaskQueue {
     task.reason = result.reason ?? null;
     task.error = null;
     task.waitReason = null;
+    this.#resetRetries(task);
     task.finishedAt = Date.now();
     if (result.status === 'done') {
       const md5Note = task.md5Check === 'mismatch' ? '（MD5 与云端记录不一致，请自行确认）' : '';
@@ -373,10 +431,26 @@ export class TaskQueue {
       this.#emitTask(task);
       return;
     }
-    task.status = 'failed';
-    task.finishedAt = Date.now();
+    // 失败不终结任务：重新排队自动重试。重试次数之内尽快再试；超过次数后排到队尾，
+    // 先把其它任务下完，再继续重试直到成功（间隔逐次加长，最长 30 分钟一次）
+    const limit = this.config.taskRetries;
+    task.retries = (task.retries ?? 0) + 1;
+    task.status = 'queued';
     task.error = err.message;
-    this.log.error(`下载失败：${task.path}：${err.message}`);
+    task.finishedAt = null;
+    const delay = this.retryDelay(task.retries);
+    task.retryAt = Date.now() + delay;
+    if (task.retries > limit) {
+      this.log.error(`下载失败：${task.path}：${err.message}；已失败 ${task.retries} 次，排到队尾，等其它任务完成后再试`);
+    } else {
+      const wait = Math.max(1, Math.round(delay / 1000));
+      this.log.warn(`下载失败：${task.path}：${err.message}；${wait} 秒后自动重试（${task.retries}/${limit}）`);
+    }
+  }
+
+  #resetRetries(task) {
+    task.retries = 0;
+    task.retryAt = 0;
   }
 
   /** 暂停领取新任务（冷却 / 等待授权 / 临时错误），已开始的任务不受影响。 */
@@ -441,6 +515,11 @@ export class TaskQueue {
           task.error = null;
           task.waitReason = null;
           task.finishedAt = null;
+          // 用户主动继续/重试：重新计数，任务回到正常顺序，不再排在队尾
+          this.#resetRetries(task);
+        } else if (action === 'retry' && task.status === 'queued') {
+          // 等待自动重试的任务：立即再试，不等退避时间，也不再排在队尾
+          this.#resetRetries(task);
         }
         break;
       case 'remove': {
@@ -480,6 +559,7 @@ export class TaskQueue {
         for (const t of this.tasks) {
           if (t.status === 'paused') {
             t.status = 'queued';
+            this.#resetRetries(t);
             changed += 1;
           }
         }
@@ -536,6 +616,7 @@ export class TaskQueue {
     let paused = 0;
     let done = 0;
     let failed = 0;
+    let retrying = 0; // 失败后正在等待自动重试的任务
     let skipped = 0;
     let bytesDone = 0;
     let bytesTotal = 0;
@@ -547,6 +628,8 @@ export class TaskQueue {
           break;
         case 'queued':
           queued += 1;
+          // 等待授权的任务不算：它卡在授权上，而不是重试上
+          if (t.retries > 0 && !t.waitReason) retrying += 1;
           break;
         case 'paused':
           paused += 1;
@@ -573,6 +656,7 @@ export class TaskQueue {
       paused,
       done,
       failed,
+      retrying,
       skipped,
       bytesDone,
       bytesTotal,
@@ -598,6 +682,7 @@ export class TaskQueue {
   async stop() {
     this.stopping = true;
     clearTimeout(this.holdTimer);
+    clearTimeout(this.retryTimer);
     clearTimeout(this.saveTimer);
     for (const dl of this.active.values()) dl.abort();
     await Promise.allSettled([...this.runs]);

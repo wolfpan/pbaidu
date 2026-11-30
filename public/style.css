@@ -314,6 +314,8 @@ label.check { flex-direction: row; align-items: center; gap: 8px; align-self: en
 .status.queued, .status.paused, .status.skipped { background: #eef1f6; color: var(--muted); }
 .status.done { background: var(--ok-weak); color: var(--ok); }
 .status.failed { background: var(--err-weak); color: var(--err); }
+/* 失败后等待自动重试：介于排队与失败之间，用警告色 */
+.status.retrying { background: var(--warn-weak); color: var(--warn); }
 .err { font-size: 12px; line-height: 1.45; color: var(--err); overflow-wrap: anywhere; }
 .err.wait { color: var(--warn); }
 .empty { color: var(--muted); text-align: center; padding: 28px 12px; }
