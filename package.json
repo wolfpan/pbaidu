@@ -1,0 +1,14 @@
+{
+  "name": "pbaidu",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "百度网盘官方授权下载器（Node.js 后端 + HTML 控制台）",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/"
+  }
+}

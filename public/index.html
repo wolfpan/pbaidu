@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="format-detection" content="telephone=no">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="pbaidu">
+  <title>pbaidu · 百度网盘下载器</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M16 8v10m0 0 4.5-4.5M16 18l-4.5-4.5M9 21v1.5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V21' fill='none' stroke='%23fff' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<!-- 图标：统一线性风格，用 <use href="#i-xxx"> 引用 -->
+<svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 19h14"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9"/><path d="M17 7h3"/><circle cx="15" cy="7" r="2"/><path d="M4 17h3"/><path d="M11 17h9"/><circle cx="9" cy="17" r="2"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5a7 7 0 0 1 14 0"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12"/><path d="M18 6 6 18"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+  <symbol id="i-log" viewBox="0 0 24 24"><path d="M8 6h12"/><path d="M8 12h12"/><path d="M8 18h12"/><path d="M4 6h.01"/><path d="M4 12h.01"/><path d="M4 18h.01"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m14 10-4-4-4 4"/><path d="M10 6v12"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><path d="M12 16h.01"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.2 9a2.8 2.8 0 0 1 5.5.9c0 1.9-2.7 2.3-2.7 3.6"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-local" viewBox="0 0 24 24"><path d="M22 12H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M6 16h.01"/><path d="M10 16h.01"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></symbol>
+  <symbol id="i-move" viewBox="0 0 24 24"><path d="m5 9-3 3 3 3"/><path d="m9 5 3-3 3 3"/><path d="m15 19-3 3-3-3"/><path d="m19 9 3 3-3 3"/><path d="M2 12h20"/><path d="M12 2v20"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-folder-plus" viewBox="0 0 24 24"><path d="M12 10v6"/><path d="M16 14h-4"/><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></symbol>
+  <symbol id="i-open" viewBox="0 0 24 24"><path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/></symbol>
+</svg>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand"><span class="brand-logo"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></span>pbaidu<span class="brand-sub">百度网盘 · 官方授权下载</span></div>
+    <nav class="tabs" id="tabs" aria-label="主导航">
+      <button class="tab" type="button" data-tab="files"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>文件</button>
+      <button class="tab" type="button" data-tab="tasks"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>任务<span class="badge" id="taskBadge" hidden></span></button>
+      <button class="tab" type="button" data-tab="local"><svg class="icon" aria-hidden="true"><use href="#i-local"/></svg>本地</button>
+      <button class="tab" type="button" data-tab="settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>设置</button>
+    </nav>
+    <div class="topbar-right">
+      <span class="conn" id="connState" title="与本地服务的连接状态"></span>
+      <button class="account" id="accountChip" type="button" hidden></button>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+  <!-- 文件 -->
+  <section class="view" id="view-files">
+    <div class="card files-card">
+      <div class="toolbar">
+        <button class="btn icon" id="btnUp" type="button" title="返回上一级" aria-label="返回上一级"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button>
+        <nav class="crumbs" id="crumbs" aria-label="当前路径"></nav>
+        <div class="toolbar-tools">
+          <select id="sortKey" title="排序方式" aria-label="排序方式">
+            <option value="name">按名称</option>
+            <option value="time">按修改时间</option>
+            <option value="size">按大小</option>
+          </select>
+          <button class="btn icon" id="sortDir" type="button" title="切换升降序" aria-label="切换升降序">↑</button>
+          <button class="btn" id="btnRefreshFiles" type="button" title="重新从网盘读取（会调用一次接口）"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg><span>刷新</span></button>
+        </div>
+      </div>
+      <p class="hint">只能访问应用目录 <code id="filesAppFolder"></code>。要下载其它位置的文件，请先在百度网盘里把它们移动或复制到该目录。<span id="filesFetchedAt"></span></p>
+      <div class="table-wrap files" id="fileWrap">
+        <div class="fgrid fhead">
+          <div class="th"><label class="checkbox"><input type="checkbox" id="checkAll" title="全选" aria-label="全选"></label></div>
+          <div class="th">名称</div>
+          <div class="th num">大小</div>
+          <div class="th time">修改时间</div>
+          <div class="th"></div>
+        </div>
+        <div id="fileBody"></div>
+      </div>
+    </div>
+    <div class="selbar" id="selbar" hidden>
+      <span id="selCount"></span>
+      <button class="btn primary" id="btnDownloadSelected" type="button">下载选中</button>
+      <button class="btn" id="btnClearSelection" type="button">取消选择</button>
+    </div>
+  </section>
+
+  <!-- 任务 -->
+  <section class="view" id="view-tasks">
+    <div class="card summary">
+      <div class="stats">
+        <div class="stat"><div class="stat-v" id="stSpeed">—</div><div class="stat-l">总速度</div></div>
+        <div class="stat"><div class="stat-v" id="stActive">0</div><div class="stat-l">下载中</div></div>
+        <div class="stat"><div class="stat-v" id="stQueued">0</div><div class="stat-l">排队</div></div>
+        <div class="stat"><div class="stat-v" id="stPaused">0</div><div class="stat-l">已暂停</div></div>
+        <div class="stat"><div class="stat-v" id="stDone">0</div><div class="stat-l">已完成</div></div>
+        <div class="stat"><div class="stat-v" id="stFailed">0</div><div class="stat-l">失败</div></div>
+      </div>
+      <div class="summary-actions">
+        <button class="btn" id="btnOpenDir" type="button">打开下载目录</button>
+        <button class="btn" id="btnPauseAll" type="button">全部暂停</button>
+        <button class="btn" id="btnResumeAll" type="button">全部继续</button>
+        <button class="btn" id="btnClearFinished" type="button">清理已结束</button>
+      </div>
+    </div>
+    <div class="alert" id="queueAlert" hidden></div>
+    <div class="card tasks-card">
+      <div class="task-toolbar">
+        <label class="search">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+          <input type="search" id="taskSearch" placeholder="搜索文件名" autocomplete="off" aria-label="搜索文件名">
+        </label>
+        <select id="taskFilter" aria-label="按状态筛选" title="按状态筛选">
+          <option value="all">全部状态</option>
+          <option value="unfinished">未完成</option>
+          <option value="downloading">下载中</option>
+          <option value="queued">排队中</option>
+          <option value="paused">已暂停</option>
+          <option value="failed">失败</option>
+          <option value="done">已完成</option>
+          <option value="skipped">已跳过</option>
+        </select>
+        <div class="toolbar-tools">
+          <select id="taskSort" aria-label="排序方式" title="排序方式">
+            <option value="default">默认排序</option>
+            <option value="name">按文件名</option>
+            <option value="size">按大小</option>
+            <option value="progress">按进度</option>
+            <option value="speed">按速度</option>
+            <option value="eta">按剩余时间</option>
+            <option value="status">按状态</option>
+            <option value="created">按添加时间</option>
+          </select>
+          <button class="btn icon" id="taskSortDir" type="button" title="切换升降序" aria-label="切换升降序">↑</button>
+        </div>
+      </div>
+      <div class="table-wrap tasks" id="taskWrap">
+        <div class="tgrid thead">
+          <div class="th chk"><label class="checkbox"><input type="checkbox" id="taskCheckAll" title="全选当前列表中的任务" aria-label="全选当前列表中的任务"></label></div>
+          <div class="th" data-sort="name">文件</div>
+          <div class="th num" data-sort="size">大小</div>
+          <div class="th" data-sort="progress">进度</div>
+          <div class="th num" data-sort="speed">速度</div>
+          <div class="th num" data-sort="eta">剩余</div>
+          <div class="th" data-sort="status">状态</div>
+          <div class="th"></div>
+        </div>
+        <div id="taskBody"></div>
+        <div class="empty" id="taskEmpty">
+          <svg class="icon empty-icon" aria-hidden="true"><use href="#i-download" id="taskEmptyIcon"/></svg>
+          <div id="taskEmptyText">还没有任务。到「文件」页选择文件或文件夹，点击「下载」。</div>
+          <button class="btn sm" id="btnClearTaskFilter" type="button" hidden>清除筛选</button>
+        </div>
+      </div>
+    </div>
+    <div class="selbar wrap" id="taskSelbar" hidden>
+      <span id="taskSelCount"></span>
+      <div class="selbar-actions">
+        <button class="btn" type="button" data-bulk="pause">暂停</button>
+        <button class="btn" type="button" data-bulk="resume">继续</button>
+        <button class="btn" type="button" data-bulk="retry">重试</button>
+        <button class="btn danger" type="button" data-bulk="remove">删除</button>
+      </div>
+      <button class="btn" type="button" data-bulk="clear">取消选择</button>
+    </div>
+  </section>
+
+  <!-- 本地：已经下载到本机的文件 -->
+  <section class="view" id="view-local">
+    <div class="card files-card">
+      <div class="toolbar">
+        <button class="btn icon" id="btnLocalUp" type="button" title="返回上一级" aria-label="返回上一级"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button>
+        <nav class="crumbs" id="localCrumbs" aria-label="当前路径"></nav>
+        <div class="toolbar-tools">
+          <select id="localFilter" title="按类型筛选" aria-label="按类型筛选">
+            <option value="all">全部类型</option>
+            <option value="video">视频</option>
+            <option value="audio">音频</option>
+            <option value="image">图片</option>
+            <option value="doc">文档</option>
+            <option value="text">文本</option>
+            <option value="archive">压缩包</option>
+            <option value="other">其它</option>
+          </select>
+          <select id="localSortKey" title="排序方式" aria-label="排序方式">
+            <option value="name">按名称</option>
+            <option value="type">按类型</option>
+            <option value="size">按大小</option>
+            <option value="date">按下载日期</option>
+          </select>
+          <button class="btn icon" id="localSortDir" type="button" title="切换升降序" aria-label="切换升降序">↑</button>
+          <button class="btn icon" id="btnLocalNewDir" type="button" title="新建文件夹" aria-label="新建文件夹"><svg class="icon" aria-hidden="true"><use href="#i-folder-plus"/></svg></button>
+          <button class="btn icon" id="btnLocalRefresh" type="button" title="刷新" aria-label="刷新"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+          <button class="btn icon" id="btnLocalOpen" type="button" title="在文件管理器中打开当前文件夹" aria-label="在文件管理器中打开当前文件夹"><svg class="icon" aria-hidden="true"><use href="#i-open"/></svg></button>
+        </div>
+      </div>
+      <p class="hint">下载目录 <code id="localRoot"></code><span id="localSummary"></span><span id="localDisk" hidden></span></p>
+      <div class="table-wrap files" id="localWrap">
+        <div class="lgrid lhead">
+          <div class="th">名称</div>
+          <div class="th">类型</div>
+          <div class="th num">大小</div>
+          <div class="th time">下载日期</div>
+          <div class="th"></div>
+        </div>
+        <div id="localBody"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 设置 -->
+  <section class="view" id="view-settings">
+    <div class="subtabs" id="settingsTabs">
+      <button class="subtab active" type="button" data-pane="form"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>参数设置</button>
+      <button class="subtab" type="button" data-pane="logs"><svg class="icon" aria-hidden="true"><use href="#i-log"/></svg>运行日志<span class="badge err" id="logBadge" hidden></span></button>
+    </div>
+
+    <form class="card narrow settings-form" id="settingsForm" data-panel="form" autocomplete="off">
+      <section class="fs">
+        <h3>百度网盘应用</h3>
+        <div class="grid">
+          <label>AppKey<input name="appKey" spellcheck="false"></label>
+          <label>SecretKey<input name="secretKey" type="password" autocomplete="new-password" placeholder="已保存，留空保持不变"></label>
+          <label>应用目录<input name="appFolder" spellcheck="false"></label>
+          <label>下载保存目录<input name="downloadDir" spellcheck="false"></label>
+        </div>
+      </section>
+
+      <section class="fs">
+        <h3>下载</h3>
+        <div class="grid">
+          <label>同时下载文件数<input name="fileConcurrency" type="number" min="1" max="8"></label>
+          <label>单文件连接数<input name="chunkConcurrency" type="number" min="1" max="8"></label>
+          <label>最大总连接数<input name="maxConnections" type="number" min="1" max="32"></label>
+          <label>分块大小（MB）<input name="chunkSizeMB" type="number" min="4" max="256"></label>
+          <label>全局限速（KB/s，0 为不限）<input name="speedLimitKBps" type="number" min="0"></label>
+          <label>同名文件
+            <select name="sameNamePolicy">
+              <option value="skip-if-same">本地有同大小文件则跳过，否则另存</option>
+              <option value="skip">本地有同名文件就跳过</option>
+              <option value="rename">总是另存为新文件名</option>
+              <option value="overwrite">覆盖本地文件</option>
+            </select>
+          </label>
+          <label>分块失败重试次数<input name="chunkRetries" type="number" min="0" max="20"></label>
+          <label class="check"><input name="verifyMd5" type="checkbox"> 下载后校验 MD5（仅提示）</label>
+        </div>
+      </section>
+
+      <section class="fs">
+        <h3>网盘接口节流</h3>
+        <div class="grid">
+          <label>接口最小间隔（秒）<input name="apiMinIntervalSec" type="number" min="0" step="0.1"></label>
+          <label>递归列出最小间隔（秒）<input name="listallMinIntervalSec" type="number" min="1" step="0.1"></label>
+          <label>触发限流后冷却（分钟）<input name="apiCooldownMin" type="number" min="1"></label>
+          <div class="stat tile"><div class="stat-v" id="apiCalls">0</div><div class="stat-l">最近 60 分钟接口调用</div></div>
+        </div>
+        <p class="hint">百度不公开个人应用的频控数值，这里保持保守：调用越少越安全。目录列表会缓存 10 分钟，下载直链缓存 8 小时。</p>
+      </section>
+
+      <section class="fs">
+        <h3>服务</h3>
+        <div class="grid">
+          <label>监听地址（重启后生效）<input name="host" spellcheck="false"></label>
+          <label>端口（重启后生效）<input name="port" type="number" min="1" max="65535"></label>
+          <label>访问密码（监听非本机地址时必填）<input name="password" type="password" autocomplete="new-password" placeholder="留空保持不变"></label>
+        </div>
+        <p class="hint">默认只监听 127.0.0.1，仅本机可访问，不需要密码。改成 0.0.0.0 对外开放时必须设置密码，并建议前置 HTTPS 反向代理。</p>
+      </section>
+
+      <div class="form-foot">
+        <button class="btn primary" type="submit">保存设置</button>
+        <span class="muted small" id="settingsHint" role="status"></span>
+      </div>
+    </form>
+
+    <div class="card narrow logs" id="logsPane" data-panel="logs" hidden>
+      <div class="log-toolbar">
+        <div class="log-title">运行日志<span class="muted small" id="logCount"></span></div>
+        <select id="logLevel" aria-label="日志级别">
+          <option value="all">全部级别</option>
+          <option value="info">信息</option>
+          <option value="warn">警告</option>
+          <option value="error">错误</option>
+        </select>
+        <label class="check"><input type="checkbox" id="logAutoScroll" checked> 自动滚动</label>
+        <button class="btn" id="btnClearLogs" type="button">清屏</button>
+      </div>
+      <div class="loglist" id="logList"></div>
+    </div>
+  </section>
+</main>
+
+<div class="toasts" id="toasts"></div>
+
+<!-- 授权：从右上角账号打开 -->
+<dialog class="modal auth-modal" id="authDialog" aria-labelledby="authTitle">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h2 id="authTitle">百度网盘授权</h2>
+      <button class="btn icon" id="btnCloseAuth" type="button" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <div class="auth-state" id="authEmpty" hidden>
+        <div class="auth-icon"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg></div>
+        <h3>连接百度网盘</h3>
+        <p class="muted">使用百度网盘开放平台的官方 OAuth 授权（设备码模式）。点击按钮后用手机百度网盘 App 扫码即可，不需要公网回调地址。</p>
+        <p class="muted small">授权后本工具只能访问应用目录 <code id="authAppFolder"></code>（在网盘里显示为「我的应用数据」下的同名文件夹），令牌只保存在本机服务端。</p>
+        <p class="warn" id="authNoCreds" hidden>还没有配置 AppKey / SecretKey，请先到「设置」页填写。</p>
+        <button class="btn primary lg" id="btnStartAuth" type="button" data-auth="start">开始授权</button>
+        <button class="btn primary lg" id="btnGoSettings" type="button" hidden>前往设置</button>
+      </div>
+
+      <div class="auth-state" id="authPending" hidden>
+        <h3>请用百度网盘 App 扫码</h3>
+        <div class="qr">
+          <img id="qrImg" alt="授权二维码">
+          <div class="qr-fallback muted small" id="qrFallback" hidden>二维码加载失败，请使用下方的授权页链接。</div>
+        </div>
+        <p class="usercode-row">用户码 <code class="usercode" id="userCode"></code><span class="muted small" id="authCountdown"></span></p>
+        <p class="muted small">无法扫码时，打开 <a id="verifyUrl" target="_blank" rel="noopener noreferrer">百度授权页</a> 并输入上面的用户码。</p>
+        <p class="status-line" id="authStatus">等待扫码确认…</p>
+        <button class="btn" id="btnCancelAuth" type="button">取消</button>
+      </div>
+
+      <div class="auth-state" id="authNotice" hidden>
+        <div class="auth-icon" id="authNoticeIcon"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg></div>
+        <h3 id="authNoticeTitle"></h3>
+        <p class="muted" id="authNoticeText"></p>
+        <button class="btn primary lg" id="btnRestartAuth" type="button" data-auth="start">重新获取二维码</button>
+      </div>
+
+      <div class="auth-state" id="authOk" hidden>
+        <span class="avatar xl"><img id="accAvatar" alt="" hidden><svg class="icon" id="accAvatarIcon" aria-hidden="true"><use href="#i-user"/></svg></span>
+        <div class="acc-name" id="accName"></div>
+        <div class="muted small" id="accMeta"></div>
+        <p class="warn left" id="accWarning" hidden></p>
+        <dl class="kv">
+          <dt>授权目录</dt><dd id="accFolder"></dd>
+          <dt>access_token 到期</dt><dd id="accExpiry"></dd>
+        </dl>
+        <button class="btn primary lg" id="btnReauth" type="button" data-auth="start" hidden>重新扫码授权</button>
+        <div class="btn-row">
+          <button class="btn" id="btnRefreshAccount" type="button">刷新账号信息</button>
+          <button class="btn" id="btnRefreshToken" type="button">立即刷新令牌</button>
+          <button class="btn danger" id="btnUnlink" type="button">解除本机绑定</button>
+        </div>
+      </div>
+
+      <details class="more" id="codeMode">
+        <summary>授权码模式（已配置回调地址，或想手动粘贴授权码时使用）</summary>
+        <p class="muted small">打开授权页并同意授权后，页面会跳到 <code>openapi.baidu.com/oauth/2.0/login_success?code=…</code>，把其中的 code 粘贴到下面即可。</p>
+        <div class="row wrap">
+          <a class="btn" id="codeAuthLink" target="_blank" rel="noopener noreferrer">打开授权页</a>
+          <input id="codeInput" placeholder="粘贴授权码 code" autocomplete="off" spellcheck="false" aria-label="授权码">
+          <button class="btn primary" id="btnExchangeCode" type="button">换取令牌</button>
+        </div>
+      </details>
+    </div>
+    <div class="toasts modal-toasts" id="toastsModal"></div>
+  </div>
+</dialog>
+
+<!-- 本地文件：详情与操作菜单（桌面从右侧滑出，手机从底部弹出） -->
+<dialog class="modal drawer" id="localDrawer" aria-labelledby="drawerTitle">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h2 id="drawerTitle">文件详情</h2>
+      <button class="btn icon" id="btnCloseDrawer" type="button" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="modal-body drawer-body">
+      <div class="drawer-file">
+        <span class="drawer-icon" id="drawerIcon"></span>
+        <div class="drawer-name-wrap">
+          <div class="drawer-name" id="drawerName"></div>
+          <span class="tag" id="drawerTag" hidden></span>
+        </div>
+      </div>
+      <p class="warn" id="drawerNotice" hidden></p>
+      <dl class="kv" id="drawerFacts"></dl>
+      <div class="drawer-actions" id="drawerActions">
+        <button class="drawer-action" type="button" data-op="preview"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>播放 / 预览</span></button>
+        <button class="drawer-action" type="button" data-op="rename"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg><span>重命名</span></button>
+        <button class="drawer-action" type="button" data-op="move"><svg class="icon" aria-hidden="true"><use href="#i-move"/></svg><span>移动到…</span></button>
+        <button class="drawer-action" type="button" data-op="copy"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span class="label">复制副本</span></button>
+        <button class="drawer-action danger" type="button" data-op="delete"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span>删除</span></button>
+      </div>
+    </div>
+    <div class="toasts modal-toasts"></div>
+  </div>
+</dialog>
+
+<!-- 本地文件：重命名 / 移动（同一件事：改名字、换目录，或两者都改） -->
+<dialog class="modal mover" id="localMover" aria-labelledby="moverTitle">
+  <form class="modal-box" id="moverForm">
+    <div class="modal-head">
+      <h2 id="moverTitle">移动到…</h2>
+      <button class="btn icon" type="button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <label>名称<input id="moverName" spellcheck="false" autocomplete="off" maxlength="180" required></label>
+      <div class="mover-loc">
+        <div class="mover-loc-head">
+          <span class="muted small">位置</span>
+          <button class="btn sm" id="btnMoverUp" type="button" title="返回上一级"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg>上级</button>
+          <button class="btn sm" id="btnMoverNewDir" type="button"><svg class="icon" aria-hidden="true"><use href="#i-folder-plus"/></svg>新建文件夹</button>
+        </div>
+        <nav class="crumbs mover-crumbs" id="moverCrumbs" aria-label="目标位置"></nav>
+        <div class="mover-list" id="moverList"></div>
+      </div>
+      <p class="err" id="moverError" role="alert" hidden></p>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" type="button" data-close>取消</button>
+      <button class="btn primary" type="submit" id="btnMoverOk">确定</button>
+    </div>
+    <div class="toasts modal-toasts"></div>
+  </form>
+</dialog>
+
+<!-- 本地文件：播放 / 预览 -->
+<dialog class="modal preview" id="previewDialog" aria-labelledby="previewTitle">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h2 id="previewTitle"></h2>
+      <div class="head-actions">
+        <a class="btn icon" id="btnPvNew" href="#" target="_blank" rel="noopener" title="在新标签页中打开" aria-label="在新标签页中打开"><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
+        <button class="btn icon" id="btnClosePreview" type="button" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+    </div>
+    <div class="preview-stage" id="previewStage"></div>
+    <div class="preview-foot">
+      <button class="btn" id="btnPvPrev" type="button"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg>上一个</button>
+      <span class="pv-meta" id="pvMeta"></span>
+      <button class="btn" id="btnPvNext" type="button">下一个<svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+    </div>
+    <div class="toasts modal-toasts"></div>
+  </div>
+</dialog>
+
+<div class="login-mask" id="loginMask" hidden>
+  <form class="card login" id="loginForm">
+    <h2>输入访问密码</h2>
+    <p class="muted">控制台监听在非本机地址，需要密码才能进入。</p>
+    <input id="loginPassword" type="password" autocomplete="current-password" placeholder="访问密码" required>
+    <button class="btn primary lg" type="submit">登录</button>
+  </form>
+</div>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>
