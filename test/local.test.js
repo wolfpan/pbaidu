@@ -54,9 +54,12 @@ test('列目录：半成品带标记，断点文件不展示', async () => {
     assert.equal((await local.list('课程.v2')).parent, '', '一级目录的上一级是下载目录');
     assert.equal((await local.list('课程.v2/子目录')).parent, '课程.v2');
 
-    // 磁盘剩余空间：和直接对下载目录做 statfs 的结果一致
+    // 磁盘剩余空间：和直接对下载目录做 statfs 的结果一致。
+    // 总容量必须严格相等；剩余空间会因为机器上别的进程写盘而漂移，只做近似比较。
     const s = await fs.statfs(root, { bigint: true });
-    assert.deepEqual(data.disk, { free: Number(s.bavail * BigInt(s.frsize || s.bsize)), total: Number(s.blocks * BigInt(s.frsize || s.bsize)) });
+    const expected = { free: Number(s.bavail * BigInt(s.frsize || s.bsize)), total: Number(s.blocks * BigInt(s.frsize || s.bsize)) };
+    assert.equal(data.disk.total, expected.total);
+    assert.ok(Math.abs(data.disk.free - expected.free) < 1024 ** 3, `剩余空间应与 statfs 接近：${data.disk.free} vs ${expected.free}`);
     assert.ok(data.disk.free > 0 && data.disk.free <= data.disk.total && Number.isSafeInteger(data.disk.total));
 
     // 斜杠写法不规范也能定位，返回的路径是规范的
