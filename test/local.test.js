@@ -322,7 +322,12 @@ test('任务队列 busyAt：正在写入的路径和它上层的目录都算占�
     assert.equal(queue.busyAt(p('别的.mp4')), null);
     // 下载目录本身在上层已被"不能操作下载目录"拦住，这里不单独处理
     assert.equal(queue.busyAt(dir)?.id, 't1');
-    assert.equal(queue.busyAt(p('课程', 'X.MP4.PBPART'))?.id, process.platform === 'win32' ? 't1' : null, 'Windows 不分大小写');
+    // 注意 ?? null：busyAt 返回 null 时 `?.id` 是 undefined，直接比 null 会在非 Windows 上失败
+    assert.equal(
+      queue.busyAt(p('课程', 'X.MP4.PBPART'))?.id ?? null,
+      process.platform === 'win32' ? 't1' : null,
+      'Windows 不分大小写',
+    );
     assert.equal(queue.busyAt('not-absolute'), null, '传入必须是绝对路径');
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
