@@ -16,6 +16,12 @@ const PROGRESS_INTERVAL_MS = 400;
 const DISK_MARGIN = 64 * 1024 * 1024;
 const MAX_RESOLVE_ATTEMPTS = 5;
 const RECOVER_KINDS = new Set(['auth', 'link-expired', 'final-url']);
+// 断流但本次已经收到字节：稍等一下就从断点续传，不必退避很久
+const RESUME_RETRY_MS = 300;
+// 单块总尝试上限：防止"每次只给一点字节就断"的连接把一块拖成死循环
+const MAX_CHUNK_ATTEMPTS = 400;
+// 块内续传进度的落盘节流（暂停/重启后能从块中间接着下）
+const CHUNK_STATE_SAVE_MS = 3000;
 
 /**
  * 单个文件的分块并发下载。
@@ -37,9 +43,13 @@ export class FileDownload {
     this.doneBytes = 0;
     this.nextIndex = 0;
     this.inflight = new Map(); // 分块序号 → 已收到但尚未落盘的字节数
+    // 分块序号 → 块内已落盘的字节边界。断流后从这里续传；落盘后在重启时也能接着下
+    this.resume = new Map();
+    this.lastStateSaveAt = 0;
     this.resolving = null;
     this.fatal = null;
     this.rangeIgnored = false;
+    this.done = false;
     this.speed = 0;
     this.lastProgressAt = 0;
     this.lastSampleAt = 0;
@@ -85,6 +95,8 @@ export class FileDownload {
     } finally {
       await this.fh?.close().catch(() => {});
       this.fh = null;
+      // 没有正常收尾（暂停 / 失败）：把块内续传进度落盘，下次从块中间接着下
+      if (!this.done) this.#saveState();
       // 断点位图是异步串行落盘的：返回前等它写完，暂停后立刻续传才不会重下已完成的分块
       await this.saveChain;
     }
@@ -152,19 +164,36 @@ export class FileDownload {
     const t = this.task;
     const retries = this.ctx.config().chunkRetries;
     const { start, end } = chunkRange(index, t.size, this.plan.chunkSize);
+    // 块内续传：state.pos 是这块已经落盘的字节边界。断流后从 pos 继续请求剩余部分，
+    // 而不是把整块从头重下——慢速账号下每次断流都会白白扔掉几十秒的流量。
+    const state = { pos: this.#resumeFrom(index, start, end) };
     let current = url;
-    for (let attempt = 0; ; attempt += 1) {
+    let stalls = 0; // 连续"一个字节都没收到"的次数，只有它才消耗重试额度
+    let attempts = 0;
+    for (;;) {
+      attempts += 1;
+      const before = state.pos;
       try {
-        await this.#streamRange(current, index, start, end);
+        await this.#streamRange(current, index, state, start, end);
         this.#markDone(index);
         return;
       } catch (err) {
-        this.inflight.delete(index);
         if (this.ctrl.signal.aborted) throw abortError();
         const e = classifyException(err);
-        if (e.kind === 'fatal' || e.kind === 'range-ignored' || attempt >= retries) throw e;        const wait = backoffMs(e.kind === 'throttle' ? 30_000 : 2000, attempt);
+        if (e.kind === 'fatal' || e.kind === 'range-ignored') throw e;
+        const gained = state.pos - before;
+        stalls = gained > 0 ? 0 : stalls + 1;
+        // 有进展就不算进重试额度（否则一块 8 MB 在慢速链路上必死），但给一个总次数上限兜底；
+        // 用户把分块重试设成 0 时仍然是一次都不重试
+        if (retries <= 0 || stalls > retries || attempts >= MAX_CHUNK_ATTEMPTS) throw e;
+        const base = e.kind === 'throttle' ? 30_000 : gained > 0 ? RESUME_RETRY_MS : 2000;
+        const wait = gained > 0 ? backoffMs(base, 0) : backoffMs(base, stalls - 1);
+        const done = formatBytes(state.pos - start);
+        const total = formatBytes(end + 1 - start);
         this.ctx.log?.warn?.(
-          `「${t.name}」分块 ${index + 1}/${this.plan.count} 失败（${e.message}），${Math.round(wait / 1000)} 秒后重试（${attempt + 1}/${retries}）`,
+          gained > 0
+            ? `「${t.name}」分块 ${index + 1}/${this.plan.count} 中断（${e.message}，已收 ${done}/${total}），${formatWait(wait)}后从断点续传`
+            : `「${t.name}」分块 ${index + 1}/${this.plan.count} 失败（${e.message}），${formatWait(wait)}后重试（${stalls}/${retries}）`,
         );
         await this.#pause(wait, this.signal);
         if (e.kind === 'auth') await this.ctx.recoverToken(t.tokenUsed);
@@ -179,8 +208,19 @@ export class FileDownload {
     }
   }
 
-  async #streamRange(url, index, start, end) {
-    const t = this.task;
+  /** 取这一块可续传的起点：只认落在本块范围之内的偏移。 */
+  #resumeFrom(index, start, end) {
+    const saved = this.resume.get(index);
+    if (Number.isInteger(saved) && saved > start && saved <= end) return saved;
+    return start;
+  }
+
+  /**
+   * 请求 [state.pos, end] 这一段并落盘，把已收到的字节数写进 state.pos。
+   * 断流时先把收到但还没落盘的部分刷下去，再抛错，让调用方从新位置续传。
+   */
+  async #streamRange(url, index, state, chunkStart, end) {
+    const start = state.pos; // 首次是块首，之后是上次断流的续传点
     let r;
     try {
       r = await httpGet(url, { headers: { Range: `bytes=${start}-${end}` }, signal: this.signal });
@@ -198,33 +238,41 @@ export class FileDownload {
       throw new DownloadError('服务器返回的分块范围与请求不一致', 'network');
     }
 
-    let pos = start;
-    const bufs = [];
     let buffered = 0;
+    const bufs = [];
     const flush = async () => {
       if (!bufs.length) return;
-      await this.fh.writev(bufs, pos);
-      pos += buffered;
+      await this.fh.writev(bufs, state.pos);
+      state.pos += buffered;
       bufs.length = 0;
       buffered = 0;
+      this.resume.set(index, state.pos);
+      // 节流落盘：暂停或重启后能从块中间接着下，而不必重下整块
+      if (Date.now() - this.lastStateSaveAt >= CHUNK_STATE_SAVE_MS) {
+        this.lastStateSaveAt = Date.now();
+        this.#saveState();
+      }
     };
     try {
       for await (const chunk of r.res) {
         await this.ctx.speed.acquire(chunk.length, this.signal);
         bufs.push(chunk);
         buffered += chunk.length;
-        // 收到即计入：进度和速度按网络实际到达的字节数平滑更新，
-        // 而不是等攒满 1 MiB 落盘才跳一格（慢速下每格要几十秒，看起来像卡住）
-        this.inflight.set(index, (this.inflight.get(index) ?? 0) + chunk.length);
+        // 进度按"这块已落盘 + 已收到"计：断流续传后数字不会往回跳
+        this.inflight.set(index, state.pos - chunkStart + buffered);
         this.#publish();
         if (buffered >= WRITE_FLUSH) await flush();
       }
       await flush();
     } catch (err) {
+      await flush().catch(() => {});
       throw classifyException(err);
     }
-    if (pos !== end + 1) {
-      throw new DownloadError(`连接中断：分块只收到 ${pos - start} / ${end + 1 - start} 字节`, 'network');
+    if (state.pos !== end + 1) {
+      throw new DownloadError(
+        `连接中断：分块只收到 ${state.pos - chunkStart} / ${end + 1 - chunkStart} 字节`,
+        'network',
+      );
     }
   }
 
@@ -236,6 +284,7 @@ export class FileDownload {
     this.plan = { chunkSize: t.size, count: 1 };
     this.bitmap = new Uint8Array(1);
     this.bitmapHex = '';
+    this.resume.clear();
     this.doneCount = 0;
     this.doneBytes = 0;
     this.nextIndex = 0;
@@ -401,6 +450,7 @@ export class FileDownload {
     this.plan = planChunks(total, this.ctx.config().chunkSizeMB * 1024 * 1024);
     this.bitmap = new Uint8Array(this.plan.count);
     this.bitmapHex = '';
+    this.resume.clear();
     this.doneCount = 0;
     this.doneBytes = 0;
     this.nextIndex = 0;
@@ -419,14 +469,28 @@ export class FileDownload {
       fs.stat(t.partialPath).catch(() => null),
     ]);
     const reusable =
-      sidecar?.v === 1 &&
+      (sidecar?.v === 1 || sidecar?.v === 2) &&
       String(sidecar.fsId) === String(t.fsId) &&
       sidecar.size === t.size &&
       sidecar.count === this.plan.count &&
+      sidecar.chunkSize === this.plan.chunkSize &&
       st?.isFile() &&
       st.size === t.size;
     if (reusable) {
       this.bitmap = hexToBitmap(sidecar.bitmapHex, this.plan.count);
+      // v2 起记录每块已落盘的字节边界：重启后从块中间接着下，而不是整块重来
+      if (sidecar.v === 2 && Array.isArray(sidecar.partial)) {
+        for (const entry of sidecar.partial) {
+          if (!Array.isArray(entry) || entry.length !== 2) continue;
+          const [index, pos] = entry;
+          if (!Number.isInteger(index) || !Number.isInteger(pos)) continue;
+          if (index < 0 || index >= this.plan.count || this.bitmap[index]) continue;
+          const { start, end } = chunkRange(index, t.size, this.plan.chunkSize);
+          if (pos > start && pos <= end) this.resume.set(index, pos);
+          // 上次其实已经把这整块写完，只是没来得及标记位图：直接当完成，不必重下
+          else if (pos === end + 1) this.bitmap[index] = 1;
+        }
+      }
     } else {
       // 断点信息与任务不匹配，或半成品文件缺失：从头开始，避免把空洞当成已完成数据
       await Promise.all([fs.rm(t.partialPath, { force: true }), fs.rm(t.sidecarPath, { force: true })]);
@@ -447,21 +511,27 @@ export class FileDownload {
     this.doneCount += 1;
     this.doneBytes += chunkLength(index, this.task.size, this.plan.chunkSize);
     this.inflight.delete(index);
+    this.resume.delete(index);
     this.bitmapHex = bitmapToHex(this.bitmap);
     this.#saveState();
     this.#publish(true);
   }
 
-  /** 串行保存断点位图；每次写入的都是执行时刻的最新位图，保证文件内容单调前进。 */
+  /** 串行保存断点位图与块内续传点；每次写入的都是执行时刻的最新状态，保证文件内容单调前进。 */
   #saveState() {
     const t = this.task;
+    const partial = [];
+    for (const [index, pos] of this.resume) {
+      if (!this.bitmap[index]) partial.push([index, pos]);
+    }
     const snapshot = {
-      v: 1,
+      v: 2,
       fsId: t.fsId,
       size: t.size,
       chunkSize: this.plan.chunkSize,
       count: this.plan.count,
       bitmapHex: this.bitmapHex,
+      partial,
       updatedAt: Date.now(),
     };
     this.saveChain = this.saveChain
@@ -539,14 +609,21 @@ export class FileDownload {
     if (final.skip) {
       await Promise.all([fs.rm(t.partialPath, { force: true }), fs.rm(t.sidecarPath, { force: true })]);
       t.finalPath = final.existingPath;
+      this.done = true;
       return { status: 'skipped', reason: final.reason };
     }
     await fs.rename(t.partialPath, final.path);
     await fs.rm(t.sidecarPath, { force: true }).catch(() => {});
     t.finalPath = final.path;
+    this.done = true;
     t.progress = { ...t.progress, downloaded: t.size, chunksDone: this.plan.count, inflight: [], speed: 0 };
     return { status: 'done' };
   }
+}
+
+/** 退避时长的中文描述：续传是亚秒级等待，别显示成"0 秒"。 */
+function formatWait(ms) {
+  return ms < 1000 ? `${Math.max(1, Math.round(ms))} 毫秒` : `${Math.round(ms / 1000)} 秒`;
 }
 
 /** 官方要求 dlink 后必须拼接 access_token；这里在每次请求时才拼接，刷新令牌后旧 dlink 仍可用。 */

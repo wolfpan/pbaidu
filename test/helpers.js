@@ -39,11 +39,15 @@ function writeSlow(res, buf) {
  *   /redir?to=N     302 → /data?id=N
  *   /norange        忽略 Range，始终返回整文件
  *   /expire         第一次返回 errno=31360 的 JSON，之后 302 → /data
- *   /flaky          每个 Range 第一次在 halfway 断开，第二次正常
+ *   /flaky          每个分块第一次在 halfway 断开，第二次正常
+ *   /cut?bytes=N    每次只发送 N 字节就掐断（模拟活不过一个分块的连接，逼引擎反复续传）
  *   /forbidden      返回 errno=20020 的 JSON
  *   /fail?times=K&to=N  前 K 次返回 errno=20020 的 JSON（引擎不重试这类错误，任务级失败），之后 302 → /data?id=N
+ *
+ * chunkSize 用于 /flaky：只掐断"以分块边界为起点"的首次请求，模拟真实链路上
+ * 连接被对端中途掐断、随后从断点续传的时序（续传请求起点不在块边界上，不会被再掐）。
  */
-export async function startMockServer(payloads) {
+export async function startMockServer(payloads, { chunkSize = 1024 * 1024 } = {}) {
   const served = [];
   const flakySeen = new Set();
   const failHits = new Map();
@@ -105,18 +109,53 @@ export async function startMockServer(payloads) {
     }
 
     const range = parseRange(rangeHeader);
-    if (url.pathname === '/flaky' && range && !flakySeen.has(rangeHeader)) {
-      flakySeen.add(rangeHeader);
+    if (url.pathname === '/cut' && range) {
+      // 每次只给 bytes 个字节就掐断，模拟"连接活不过一个分块"的链路：迫使引擎反复块内续传
+      const cut = Number(url.searchParams.get('bytes') ?? 256 * 1024);
+      const start = range.start;
+      const end = Math.min(range.end, body.length - 1);
+      const want = end - start + 1;
+      const send = Math.min(cut, want);
       record(206);
       res.writeHead(206, {
-        'Content-Range': `bytes ${range.start}-${range.end}/${body.length}`,
-        'Content-Length': range.end - range.start + 1,
+        'Content-Range': `bytes ${start}-${end}/${body.length}`,
+        'Content-Length': want,
       });
-      res.write(body.subarray(range.start, range.start + Math.floor((range.end - range.start) / 2)));
-      // 显式销毁底层 socket：在 keep-alive 连接被立即复用的时序下，仅调用 res.destroy() 关不掉连接
-      res.destroy();
-      req.socket.destroy();
+      res.write(body.subarray(start, start + send), () => {
+        if (send >= want) {
+          res.end();
+          return;
+        }
+        setTimeout(() => {
+          res.destroy();
+          req.socket.destroy();
+        }, 5);
+      });
       return;
+    }
+    if (url.pathname === '/flaky' && range) {
+      const chunkIndex = Math.floor(range.start / chunkSize);
+      // 不含探测用的 1 字节请求（bytes=0-0），只掐断真正的分块请求
+      const atChunkStart = range.start % chunkSize === 0 && range.end > range.start;
+      // 每个分块只在"从块首开始的第一次请求"上断一次；从块中间续传的请求正常服务
+      if (atChunkStart && !flakySeen.has(chunkIndex)) {
+        flakySeen.add(chunkIndex);
+        record(206);
+        const len = range.end - range.start + 1;
+        const cut = Math.floor(len / 2);
+        res.writeHead(206, {
+          'Content-Range': `bytes ${range.start}-${range.end}/${body.length}`,
+          'Content-Length': len,
+        });
+        // 先把前半段真正写到 socket 上再掐断，客户端才会"收到一部分"并留下续传点
+        res.write(body.subarray(range.start, range.start + cut), () => {
+          setTimeout(() => {
+            res.destroy();
+            req.socket.destroy();
+          }, 10);
+        });
+        return;
+      }
     }
     if (!range) {
       record(200);

@@ -1,5 +1,7 @@
 const SINGLE_STREAM_LIMIT = 16 * 1024 * 1024; // 小于 16 MB 不拆分，单连接下载
-export const MAX_CHUNKS = 512;
+// 分块数上限：只作为"别把超小分块用到几十 GB 文件上"的兜底。
+// 分块大小下限已放宽到 0.1 MB，512 会让 700 MB 文件的分块被悄悄放大一倍，所以放宽到 2048。
+export const MAX_CHUNKS = 2048;
 
 /**
  * 规划分块：优先使用配置的块大小；块数超过 MAX_CHUNKS 时自动增大块。

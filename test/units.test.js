@@ -1,21 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { isUnderFolder, normalizeAppFolder, normalizeConfig, publicSettings } from '../src/config.js';
-import { bitmapToHex, chunkLength, chunkRange, hexToBitmap, planChunks } from '../src/download/planner.js';
+import { bitmapToHex, chunkLength, chunkRange, hexToBitmap, MAX_CHUNKS, planChunks } from '../src/download/planner.js';
 import { sanitizeName, sanitizeRelDir } from '../src/download/sanitize.js';
 import { parseContentRange } from '../src/util.js';
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
 
-test('分块规划：小文件单块，大文件不超过 512 块', () => {
+test('分块规划：小文件单块，块数超上限时自动放大', () => {
   assert.deepEqual(planChunks(0, 32 * MIB), { chunkSize: 0, count: 0 });
   assert.deepEqual(planChunks(100, 32 * MIB), { chunkSize: 100, count: 1 });
   assert.deepEqual(planChunks(16 * MIB, 32 * MIB), { chunkSize: 16 * MIB, count: 1 });
   assert.deepEqual(planChunks(17 * MIB + 123, MIB), { chunkSize: MIB, count: 18 });
   const big = planChunks(100 * GIB, 32 * MIB);
-  assert.equal(big.count, 512);
-  assert.equal(big.chunkSize, Math.ceil((100 * GIB) / 512));
+  assert.equal(big.count, MAX_CHUNKS);
+  assert.equal(big.chunkSize, Math.ceil((100 * GIB) / MAX_CHUNKS));
+  // 小块：0.1 MB 这种细粒度也要能生效，不被 4 MB 下限顶掉
+  const fine = planChunks(20 * MIB, 0.1 * MIB);
+  assert.equal(fine.chunkSize, Math.floor(0.1 * MIB));
+  assert.equal(fine.count, Math.ceil((20 * MIB) / Math.floor(0.1 * MIB)));
 });
 
 test('分块区间：最后一块取到文件末尾', () => {
@@ -66,11 +70,22 @@ test('配置归一化：越界值被夹到范围内，连接数不超过上限',
   assert.equal(cfg.fileConcurrency, 3);
   assert.equal(cfg.chunkConcurrency, 1);
   assert.ok(cfg.fileConcurrency * cfg.chunkConcurrency <= cfg.maxConnections);
-  assert.equal(cfg.chunkSizeMB, 4);
+  assert.equal(cfg.chunkSizeMB, 1, '分块大小不再强制 ≥ 4 MB');
   assert.equal(cfg.sameNamePolicy, 'skip-if-same');
   assert.equal(cfg.host, '0.0.0.0');
   assert.equal(publicSettings({ ...cfg, secretKey: 's3cret', passwordHash: 'h' }).secretKey, undefined);
   assert.equal(publicSettings({ ...cfg, secretKey: 's3cret', passwordHash: 'h' }).secretKeySet, true);
+});
+
+test('分块大小：下限 0.1 MB，允许细粒度，越界夹取', () => {
+  assert.equal(normalizeConfig({}).chunkSizeMB, 8);
+  assert.equal(normalizeConfig({ chunkSizeMB: 0.1 }).chunkSizeMB, 0.1);
+  assert.equal(normalizeConfig({ chunkSizeMB: 0.5 }).chunkSizeMB, 0.5);
+  assert.equal(normalizeConfig({ chunkSizeMB: 0 }).chunkSizeMB, 0.1);
+  assert.equal(normalizeConfig({ chunkSizeMB: -3 }).chunkSizeMB, 0.1);
+  assert.equal(normalizeConfig({ chunkSizeMB: 999 }).chunkSizeMB, 256);
+  assert.equal(normalizeConfig({ chunkSizeMB: 'abc' }).chunkSizeMB, 8);
+  assert.equal(normalizeConfig({ chunkSizeMB: 0.16 }).chunkSizeMB, 0.2, '保留一位小数');
 });
 
 test('任务自动重试次数：默认 3，越界夹到 0–20', () => {

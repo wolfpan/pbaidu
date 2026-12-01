@@ -3,6 +3,8 @@ import { clamp, clampInt } from './util.js';
 
 export const DEFAULT_APP_FOLDER = '/apps/pbaidu';
 export const SAME_NAME_POLICIES = ['skip-if-same', 'skip', 'rename', 'overwrite'];
+/** 分块大小下限（MB）。断流频繁的链路上小块更容易走完，所以不再强制 ≥ 4 MB。 */
+export const MIN_CHUNK_SIZE_MB = 0.1;
 
 export const DEFAULTS = {
   // 默认对所有网卡开放，配合访问密码使用；只想本机访问时改成 127.0.0.1
@@ -14,8 +16,8 @@ export const DEFAULTS = {
   fileConcurrency: 2,
   chunkConcurrency: 4,
   maxConnections: 16,
-  // 8 MB：断点只认"已完成的分块"，慢速账号下 32 MB 一块要十几分钟，中途暂停损失太大；
-  // 会员/高速账号可在设置里调大到 32–64 MB 以减少请求数
+  // 8 MB 起步。块越大请求越少，但单块下载时间也越长；配合块内续传后，小分块
+  // 在频繁断流的链路上同样能走完，所以下限放到 0.1 MB，由用户按链路质量自己取舍。
   chunkSizeMB: 8,
   speedLimitKBps: 0,
   sameNamePolicy: 'skip-if-same',
@@ -47,6 +49,13 @@ function seconds(value, fallback) {
   return clamp(Number.isFinite(n) ? n : fallback, 0, 3600);
 }
 
+/** 保留一位小数的范围夹取：分块大小允许 0.1 MB 这样的细粒度。 */
+function clampDecimal(value, min, max, fallback) {
+  const n = Number(value);
+  const v = Number.isFinite(n) && value !== '' ? n : fallback;
+  return Math.round(clamp(v, min, max) * 10) / 10;
+}
+
 export function normalizeConfig(raw = {}, { dataDir } = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const cfg = { ...DEFAULTS, ...src };
@@ -66,7 +75,7 @@ export function normalizeConfig(raw = {}, { dataDir } = {}) {
   if (cfg.fileConcurrency * cfg.chunkConcurrency > cfg.maxConnections) {
     cfg.chunkConcurrency = Math.max(1, Math.floor(cfg.maxConnections / cfg.fileConcurrency));
   }
-  cfg.chunkSizeMB = clampInt(cfg.chunkSizeMB, 4, 256, DEFAULTS.chunkSizeMB);
+  cfg.chunkSizeMB = clampDecimal(cfg.chunkSizeMB, MIN_CHUNK_SIZE_MB, 256, DEFAULTS.chunkSizeMB);
   cfg.speedLimitKBps = clampInt(cfg.speedLimitKBps, 0, 100_000_000, 0);
   cfg.verifyMd5 = cfg.verifyMd5 === true || cfg.verifyMd5 === 'true' || cfg.verifyMd5 === 1;
   if (!SAME_NAME_POLICIES.includes(cfg.sameNamePolicy)) cfg.sameNamePolicy = DEFAULTS.sameNamePolicy;
