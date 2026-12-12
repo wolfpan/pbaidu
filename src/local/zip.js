@@ -1,4 +1,5 @@
 import { createReadStream } from 'node:fs';
+import { Readable } from 'node:stream';
 import { crc32 } from 'node:zlib';
 
 /**
@@ -176,4 +177,15 @@ export async function* zipData(entries, plan = zipPlan(entries)) {
   }
   for (const c of central) yield c;
   yield endRecords(plan);
+}
+
+/**
+ * 把压缩包内容（zipData 产出的块）包成可读流，发给浏览器。对方收得多快就读得多快；对方不收，就停在原地不占内存。
+ *
+ * 注意 Readable.from 是按"块"计数的：highWaterMark 是块的个数，不是字节数。写成字节数
+ * （比如 256 * 1024）等于不设上限，对方再慢也会把整个压缩包读进内存。
+ */
+export function zipStream(chunks) {
+  // 最多提前读 4 块（每块 256KB）：足够让读盘和发送衔接起来，又不会囤数据
+  return Readable.from(chunks, { highWaterMark: 4 });
 }

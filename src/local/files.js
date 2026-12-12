@@ -2,12 +2,11 @@ import crypto from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { PART_EXT } from '../download/engine.js';
 import { nameProblem } from '../download/sanitize.js';
 import { uniquePath } from '../download/targets.js';
-import { zipData, zipPlan } from './zip.js';
+import { zipData, zipPlan, zipStream } from './zip.js';
 
 /**
  * 预览时允许内联返回的类型。其它一律按附件下载：
@@ -367,7 +366,7 @@ export class LocalFiles {
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
     });
-    const body = Readable.from(zipData(entries, plan), { highWaterMark: 256 * 1024 });
+    const body = zipStream(zipData(entries, plan));
     try {
       // 浏览器取消下载时，pipeline 会把读取一并掐断，不会把剩下的文件接着读完
       await pipeline(body, res);

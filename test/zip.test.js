@@ -3,10 +3,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
-import { Readable } from 'node:stream';
+import { Writable } from 'node:stream';
 import test from 'node:test';
 import { crc32 } from 'node:zlib';
-import { zipData, zipPlan } from '../src/local/zip.js';
+import { zipData, zipPlan, zipStream } from '../src/local/zip.js';
 import { readZip } from './helpers.js';
 
 /** 造几份文件，返回 zip 条目清单（和 LocalFiles.collect 的输出同构）。 */
@@ -150,13 +150,56 @@ test('zip：读到一半取消，后面的内容不再读', async () => {
         finalized = true;
       }
     }
-    const body = Readable.from(tracked(), { highWaterMark: 256 * 1024 });
+    const body = zipStream(tracked());
     body.once('data', () => body.destroy());
     await once(body, 'close');
+    const atCancel = yielded;
     await new Promise((resolve) => setTimeout(resolve, 50));
     // 提前结束时流的 destroy() 会让生成器从 yield 处退出：既没读完，也不再留着读盘
     assert.deepEqual([completed, finalized], [false, true]);
-    assert.ok(yielded <= 3, `只读了一两块就该停下，实际吐出了 ${yielded} 块`);
+    assert.ok(atCancel <= 8, `取消时只应已读出几块，实际读了 ${atCancel} 块`);
+    assert.equal(yielded, atCancel, '取消之后不再读');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('zip：对方收得多快就读多快；对方不收就停在原地，不会把整个压缩包读进内存', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pbaidu-zip-'));
+  try {
+    // 32MB 的稀疏文件：磁盘读起来很快，对方一停就能看出有没有继续往下读
+    const size = 32 * 1024 * 1024;
+    const abs = path.join(dir, 'big.bin');
+    const handle = await fs.open(abs, 'w');
+    await handle.truncate(size);
+    await handle.close();
+    const entry = { name: 'big.bin', abs, size, mtime: 0, isDir: false };
+    let read = 0;
+    async function* tracked() {
+      for await (const chunk of zipData([entry])) {
+        read += chunk.length;
+        yield chunk;
+      }
+    }
+    // 接收方：收下第一块之后一直不确认（网络很慢，或者浏览器暂停了下载），后面的数据就都送不出去
+    let stalled;
+    let received = 0;
+    const receiver = new Writable({
+      write(chunk, _encoding, done) {
+        received += chunk.length;
+        if (stalled === undefined) stalled = done;
+        else done();
+      },
+    });
+    zipStream(tracked()).pipe(receiver);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.ok(read < 2 * 1024 * 1024, `对方不收时只应提前读几块（每块 256KB），实际读了 ${(read / 1048576).toFixed(1)} MB`);
+
+    // 对方恢复了：接着把剩下的送完，内容一字不少
+    stalled();
+    await once(receiver, 'finish');
+    assert.equal(received, zipPlan([entry]).size);
+    assert.equal(read, received);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
