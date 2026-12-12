@@ -37,13 +37,22 @@ const MIME = {
   '.ico': 'image/x-icon',
 };
 
-const SECURITY_HEADERS = {
-  'Content-Security-Policy':
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-  'X-Content-Type-Options': 'nosniff',
-  'Referrer-Policy': 'no-referrer',
-  'X-Frame-Options': 'DENY',
-};
+/**
+ * 每个响应都要带的安全响应头。framed：这份响应要显示在页面的隐藏框架里（下载出错时的提示靠它读出来），
+ * 嵌入限制只放宽到本站，别的网站照样嵌不了。
+ */
+function securityHeaders({ framed = false } = {}) {
+  return {
+    'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; connect-src 'self'; frame-ancestors ${framed ? "'self'" : "'none'"}; base-uri 'none'; form-action 'self'`,
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'X-Frame-Options': framed ? 'SAMEORIGIN' : 'DENY',
+  };
+}
+
+const SECURITY_HEADERS = securityHeaders();
+/** 页面用隐藏框架打开的地址。出错时页面要从框架里读出错误信息，它们的错误响应不能禁止嵌入。 */
+const FRAMED_PATHS = new Set(['/media', '/download']);
 
 /** 允许写入配置文件的字段，防止接口被用来塞入任意内容。 */
 const SETTING_KEYS = [
@@ -85,9 +94,9 @@ function parseCookies(header) {
   return out;
 }
 
-function sendJson(res, status, data) {
+function sendJson(res, status, data, headers = SECURITY_HEADERS) {
   const body = JSON.stringify(data);
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...SECURITY_HEADERS });
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
   res.end(body);
 }
 
@@ -519,7 +528,7 @@ async function main() {
         error: err.message || '服务端错误',
         code: err.code ?? err.kind ?? err.name,
         retryAt: err.retryAt,
-      });
+      }, FRAMED_PATHS.has(urlOf(req)) ? securityHeaders({ framed: true }) : SECURITY_HEADERS);
     });
   });
 

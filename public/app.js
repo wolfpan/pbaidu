@@ -1061,7 +1061,11 @@ function downloadFrame() {
     try {
       const data = JSON.parse(text);
       if (data.code === 'LOGIN') $('#loginMask').hidden = false;
-      else if (data.error) toast(data.error, 'error', 8000);
+      else if (data.error) {
+        toast(data.error, 'error', 8000);
+        // 多半是文件已经被删掉或改名了，列表跟着刷新
+        scheduleLocalRefresh();
+      }
     } catch {
       /* 不是接口错误 */
     }
