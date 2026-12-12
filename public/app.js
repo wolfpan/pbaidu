@@ -1369,6 +1369,23 @@ function fillSettings() {
   }
 }
 
+/* 填的数值超出允许范围时，服务端会压回范围内再保存。不说一声的话，看起来就像没保存上。 */
+function adjustedNotes(body, saved) {
+  const notes = [];
+  for (const el of $('#settingsForm').elements) {
+    const { name } = el;
+    if (!NUMERIC.has(name) || !(name in body) || saved[name] === body[name]) continue;
+    const label = el.closest('label').firstChild.textContent.trim();
+    // 单文件连接数的上限不是固定的 8，而是由另外两项分出来的
+    if (name === 'chunkConcurrency' && saved[name] === Math.floor(saved.maxConnections / saved.fileConcurrency)) {
+      notes.push(`「${label}」已改为 ${saved[name]}（最大总连接数 ÷ 同时下载文件数 = ${saved.maxConnections} ÷ ${saved.fileConcurrency}）。`);
+    } else {
+      notes.push(`「${label}」已改为 ${saved[name]}。`);
+    }
+  }
+  return notes;
+}
+
 async function saveSettings(event) {
   event.preventDefault();
   const form = $('#settingsForm');
@@ -1382,7 +1399,7 @@ async function saveSettings(event) {
     const r = await api('/api/settings', { method: 'PATCH', body });
     state.settings = r.settings;
     fillSettings();
-    $('#settingsHint').textContent = r.needRestart ? '已保存。监听地址或端口有变化，需要重启服务才生效。' : '已保存。';
+    $('#settingsHint').textContent = `已保存。${adjustedNotes(body, r.settings).join('')}${r.needRestart ? '监听地址或端口有变化，需要重启服务才生效。' : ''}`;
     toast('设置已保存', 'success');
   } catch (err) {
     toast(`保存失败：${err.message}`, 'error', 8000);
