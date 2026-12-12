@@ -1167,6 +1167,22 @@ async function copyLocal(entry, btn) {
   }
 }
 
+/** 抽屉里的「下载到本地」：交出去之后抽屉留着也没用，关掉；没交出去就留着抽屉提示。 */
+async function downloadToLocal(entry, btn) {
+  btn.disabled = true;
+  try {
+    await saveToDevice([entry]);
+  } catch (err) {
+    await afterLocalError(err, entry);
+    toast(err.message, 'error', 8000);
+    return;
+  } finally {
+    btn.disabled = false;
+    if (local.drawer) renderDrawer();
+  }
+  closeDrawer();
+}
+
 async function newLocalDir(dir, onDone) {
   const name = window.prompt('新文件夹的名称', '新建文件夹')?.trim();
   if (!name) return;
@@ -1858,6 +1874,7 @@ function bind() {
     if (!btn || btn.disabled || !entry) return;
     const op = btn.dataset.op;
     if (op === 'preview') openPreview(entry);
+    else if (op === 'download') downloadToLocal(entry, btn);
     else if (op === 'rename') openMover(entry, 'rename');
     else if (op === 'move') openMover(entry, 'move');
     else if (op === 'copy') copyLocal(entry, btn);
