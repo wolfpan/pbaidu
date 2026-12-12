@@ -434,7 +434,7 @@ function renderSelection() {
   $('#selCount').textContent = `已选 ${n} 项`;
 }
 
-/** 底部悬浮选择条会盖住列表末尾，需要预留空间：只看当前页面（选择状态切页后仍保留）。 */
+/** 底部悬浮选择条会盖住列表末尾，要给列表末尾留出可滚动的空间：只看当前页面（选择状态切页后仍保留）。 */
 function syncSelectionClass() {
   const n = state.tab === 'files' ? state.selected.size : state.tab === 'tasks' ? state.taskSel.size : state.tab === 'local' ? state.local.sel.size : 0;
   document.body.classList.toggle('has-selection', n > 0);

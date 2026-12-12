@@ -553,7 +553,8 @@ label.check { flex-direction: row; align-items: center; gap: 8px; align-self: en
   .files-card, .tasks-card { flex: 1; min-height: 240px; display: flex; flex-direction: column; margin-bottom: 0; }
   .files-card > .toolbar, .files-card > .hint, .tasks-card > .task-toolbar, .summary, #queueAlert { flex: none; }
   .files-card > .table-wrap, .tasks-card > .table-wrap { flex: 1; min-height: 0; }
-  body.has-selection .files-card, body.has-selection .tasks-card { margin-bottom: 84px; }
+  /* 选择条浮在列表上面：卡片和列表都不变矮，只在列表内容末尾多留一段能滚过去的空白，最后一行可以滚到它上面 */
+  body.has-selection .table-wrap::after { content: ''; display: block; height: 84px; }
   body.dialog-open .container { overflow: hidden; }
 }
 
