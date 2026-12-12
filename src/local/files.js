@@ -1,9 +1,13 @@
+import crypto from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { PART_EXT } from '../download/engine.js';
 import { nameProblem } from '../download/sanitize.js';
 import { uniquePath } from '../download/targets.js';
+import { zipData, zipPlan } from './zip.js';
 
 /**
  * 预览时允许内联返回的类型。其它一律按附件下载：
@@ -34,6 +38,12 @@ const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b
 
 /** child 是否严格位于 parent 之内（不含相等）。 */
 const within = (parent, child) => path.relative(parent, child) !== '' && !outside(parent, child);
+
+/** 文件夹在前，各自按名称。 */
+const byKindAndName = (a, b) => (a.isDir === b.isDir ? 0 : a.isDir ? -1 : 1) || a.name.localeCompare(b.name, 'zh-CN');
+
+/** 登记好的下载多久之内可以来取：只需覆盖"登记完马上开始下载"和浏览器的自动重试。 */
+const DOWNLOAD_TTL = 10 * 60_000;
 
 async function exists(file) {
   try {
@@ -97,11 +107,15 @@ export function parseRange(header, size) {
  * 符号链接解析后的真实路径也算，越界直接拒绝。
  */
 export class LocalFiles {
-  constructor({ downloadDir, log, lockOf }) {
+  constructor({ downloadDir, log, lockOf, downloadTtl = DOWNLOAD_TTL }) {
     this.downloadDir = downloadDir; // () => 绝对路径
     this.log = log;
     this.lockOf = lockOf; // (绝对路径) => 占用说明；没有占用返回空
+    this.downloadTtl = downloadTtl;
   }
+
+  /** 登记好的"下载到设备"：令牌 → 压缩包条目。 */
+  #pending = new Map();
 
   get #root() {
     return path.resolve(this.downloadDir());
@@ -272,16 +286,109 @@ export class LocalFiles {
     return this.#rel(dest);
   }
 
-  // ---------- 内容流（播放 / 预览） ----------
+  // ---------- 保存到设备（「本地」页多选 →「下载到本地」）----------
 
-  async serve(req, res, rel) {
+  /**
+   * 把选中的文件和文件夹收成压缩包的条目清单，返回 { entries, name }（name 是压缩包的文件名）。
+   * 先收清单再开始发送：浏览器要有总大小才能显示进度，路径出问题也要在开头就报出来，
+   * 而不是下载到一半才断。
+   */
+  async collect(rels) {
+    if (!Array.isArray(rels) || !rels.length) fail(400, '没有选择要下载的内容');
+    if (rels.some((rel) => typeof rel !== 'string')) fail(400, '路径不合法');
+    const picked = [];
+    // 路径短的先处理：选了文件夹就不用再选里面的，否则同一个文件会在压缩包里出现两次
+    for (const rel of [...new Set(rels)].sort((a, b) => a.length - b.length)) {
+      const abs = await this.#existing(rel);
+      if (this.#rel(abs) === '') fail(400, '不能下载下载目录本身');
+      const st = await fs.stat(abs);
+      const isDir = st.isDirectory();
+      if (!isDir && !st.isFile()) fail(415, '只能下载普通的文件或文件夹');
+      if (st.isFile() && abs.endsWith(PART_EXT)) fail(400, `「${path.basename(abs)}」还没下完，不能下载`, 'PARTIAL');
+      if (picked.some((p) => p.isDir && within(p.abs, abs))) continue;
+      picked.push({ name: path.basename(abs), abs, isDir, size: st.size, mtime: st.mtimeMs });
+    }
+    picked.sort(byKindAndName);
+    const entries = [];
+    for (const item of picked) entries.push(...(await this.#collect(item)));
+    // 压缩包的名字：只选了一个文件夹就用它的名字，否则用所在文件夹的名字
+    const parent = this.#rel(path.dirname(picked[0].abs));
+    const title = picked.length === 1 && picked[0].isDir ? picked[0].name : parent.split('/').pop() || '下载目录';
+    return { entries, name: `${title}.zip` };
+  }
+
+  /**
+   * 登记一次下载，返回令牌。选中的路径可能有成千上万个，放不进地址栏，而下载只能靠打开一个地址来触发
+   * （浏览器才肯存成文件）：所以先在这里把条目清单收好，浏览器拿着令牌用 GET 来取压缩包。
+   */
+  async pack(rels) {
+    const bundle = await this.collect(rels);
+    const now = Date.now();
+    for (const [key, job] of this.#pending) if (job.expiresAt < now) this.#pending.delete(key);
+    const token = crypto.randomBytes(18).toString('base64url');
+    this.#pending.set(token, { ...bundle, expiresAt: now + this.downloadTtl });
+    return token;
+  }
+
+  /** 按令牌取回登记的压缩包。有效期内可以重复取：浏览器重试时会拿同一个地址再来一次。 */
+  take(token) {
+    const job = this.#pending.get(String(token ?? ''));
+    if (!job || job.expiresAt < Date.now()) fail(404, '下载链接已失效，请重新选择', 'EXPIRED');
+    return job;
+  }
+
+  /** 文件夹先给出目录项本身，再列出里面的内容（文件夹在前，各自按名称，和「本地」页一致）。 */
+  async #collect(item) {
+    if (!item.isDir) return [item];
+    const out = [{ ...item, name: `${item.name}/` }];
+    const children = await this.#run(() => fs.readdir(item.abs, { withFileTypes: true }), '读取文件夹');
+    const sorted = children
+      // 半成品和断点文件是下载中途的状态，不算文件夹的内容；符号链接不跟进
+      .filter((c) => !c.name.endsWith(PART_EXT) && !c.name.endsWith(`${PART_EXT}.json`) && (c.isFile() || c.isDirectory()))
+      .map((c) => ({ name: c.name, isDir: c.isDirectory() }))
+      .sort(byKindAndName);
+    for (const c of sorted) {
+      const abs = path.join(item.abs, c.name);
+      const st = await fs.stat(abs).catch(() => null); // 列到一半被删掉的直接跳过
+      if (!st) continue;
+      out.push(...(await this.#collect({ name: `${item.name}/${c.name}`, abs, isDir: c.isDir, size: st.size, mtime: st.mtimeMs })));
+    }
+    return out;
+  }
+
+  /** 把收好的条目写成 zip 流发给浏览器，发完（或者中途断掉）才返回。 */
+  async sendZip(res, { entries, name }) {
+    const plan = zipPlan(entries);
+    res.writeHead(200, {
+      'Content-Type': 'application/zip',
+      'Content-Disposition': `attachment; ${contentFilename(name)}`,
+      'Content-Length': plan.size,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+    });
+    const body = Readable.from(zipData(entries, plan), { highWaterMark: 256 * 1024 });
+    try {
+      // 浏览器取消下载时，pipeline 会把读取一并掐断，不会把剩下的文件接着读完
+      await pipeline(body, res);
+    } catch (err) {
+      // 连接已经断了，只能到此为止；读盘出错记一笔，取消下载就不用记
+      if (err.code !== 'ERR_STREAM_PREMATURE_CLOSE') this.log.warn(`发送压缩包中断：${err.message}`);
+    }
+  }
+
+  // ---------- 内容流（播放 / 预览 / 保存到设备） ----------
+
+  /** download：不看类型，一律按附件下载（「本地」页的「下载到本地」）。 */
+  async serve(req, res, rel, { download = false } = {}) {
     const abs = await this.#existing(rel);
     const st = await fs.stat(abs);
-    if (!st.isFile()) fail(415, '只能预览文件');
+    if (!st.isFile()) fail(415, download ? '只能下载文件' : '只能预览文件');
+    if (download && abs.endsWith(PART_EXT)) fail(400, '这个文件还没下完，不能下载', 'PARTIAL');
     const type = INLINE_TYPES.get(path.extname(abs).slice(1).toLowerCase());
     const headers = {
       'Content-Type': type ?? 'application/octet-stream',
-      'Content-Disposition': `${type ? 'inline' : 'attachment'}; ${contentFilename(path.basename(abs))}`,
+      'Content-Disposition': `${type && !download ? 'inline' : 'attachment'}; ${contentFilename(path.basename(abs))}`,
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',

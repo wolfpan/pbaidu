@@ -423,6 +423,8 @@ async function main() {
       await local.remove(body.path);
       return sendJson(res, 200, { ok: true });
     }
+    // 多选下载到设备：先把选中的路径登记好，返回一个令牌，浏览器再用它打开 /download 取压缩包
+    if (route === 'POST /api/local/download') return sendJson(res, 200, { token: await local.pack(body.paths) });
     if (route === 'POST /api/local/open') {
       if (!loopbackOnly) throw new HttpError(403, '只有本机访问时才能打开目录');
       await openFolder(await local.locate(body.path || '')).catch((err) => log.warn(`打开目录失败：${err.message}`));
@@ -449,12 +451,20 @@ async function main() {
       return;
     }
 
-    // 本地文件的内容（播放 / 预览）。<video>、<img> 带不了 X-PB 头，所以不放在 /api/ 下；仍然校验 Host 与登录态
+    // 本地文件的内容（播放 / 预览 / 单个文件保存到设备）。<video>、<img> 带不了 X-PB 头，所以不放在 /api/ 下；仍然校验 Host 与登录态
     if (url.pathname === '/media') {
       checkHost(req);
       if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, '方法不允许');
       if (!(await authorized(req))) throw new HttpError(401, '需要登录', 'LOGIN');
-      await local.serve(req, res, url.searchParams.get('path') || '');
+      await local.serve(req, res, url.searchParams.get('path') || '', { download: url.searchParams.get('download') === '1' });
+      return;
+    }
+
+    // 多选下载的压缩包。地址里只带一个随机令牌，也带不了 X-PB 头，同 /media 一样不放在 /api/ 下；同样校验 Host 与登录态
+    if (url.pathname === '/download' && req.method === 'GET') {
+      checkHost(req);
+      if (!(await authorized(req))) throw new HttpError(401, '需要登录', 'LOGIN');
+      await local.sendZip(res, local.take(url.searchParams.get('token')));
       return;
     }
 

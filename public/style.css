@@ -202,7 +202,7 @@ label.check { flex-direction: row; align-items: center; gap: 8px; align-self: en
 .c-act { text-align: right; }
 .checkbox { position: relative; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; cursor: pointer; }
 .checkbox:hover { background: rgba(15, 23, 42, .06); }
-.fhead .checkbox { margin: -6px auto; }
+.fhead .checkbox, .lhead .checkbox { margin: -6px auto; }
 .name-cell { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .fname { color: inherit; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .frow.isfile .c-name:hover .fname { color: var(--primary); }
@@ -233,7 +233,7 @@ label.check { flex-direction: row; align-items: center; gap: 8px; align-self: en
   padding: 10px 10px 10px 18px; border-radius: 14px; background: #1d2433; color: #fff;
   box-shadow: 0 12px 32px rgba(0, 0, 0, .28); animation: rise-in .18s ease-out;
 }
-.selbar #selCount, .selbar #taskSelCount { margin-right: 6px; white-space: nowrap; }
+.selbar #selCount, .selbar #taskSelCount, .selbar #localSelCount { margin-right: 6px; white-space: nowrap; }
 .selbar .btn { border-color: transparent; background: #374151; color: #fff; }
 .selbar .btn:hover { background: #4b5563; }
 .selbar .btn.primary { background: var(--primary); }
@@ -419,13 +419,14 @@ label.check { flex-direction: row; align-items: center; gap: 8px; align-self: en
 #localRoot { display: inline-block; max-width: min(560px, calc(100% - 5.5em)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 #localSummary, #localDisk { margin-left: 6px; }
 #localDisk.bad { color: var(--err); }
-.lgrid { display: grid; grid-template-columns: minmax(0, 1fr) 150px 96px 170px 48px; align-items: center; padding: 0 8px; }
+.lgrid { display: grid; grid-template-columns: 44px minmax(0, 1fr) 150px 96px 170px 48px; align-items: center; padding: 0 8px; }
 .lgrid .num { text-align: right; }
 .lgrid .c-type { min-width: 0; padding: 6px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .mtype { display: none; }
 .lrow { min-height: 44px; border-bottom: 1px solid var(--line); transition: background .12s; }
 .lrow:last-child { border-bottom: 0; }
 .lrow:hover { background: #f8f9fb; }
+.lrow.selected, .lrow.selected:hover { background: var(--primary-weak); }
 .lrow > * { min-width: 0; padding: 6px 8px; }
 .lrow .c-meta > * { padding: 6px 8px; }
 .lrow .size { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -437,6 +438,8 @@ label.check { flex-direction: row; align-items: center; gap: 8px; align-self: en
 /* 没下完的半成品：淡化显示，只能删除 */
 .lrow.partial .fname { color: var(--muted); }
 .lrow.partial .ico { opacity: .5; }
+/* 不能勾选的复选框（半成品） */
+.checkbox.off, .checkbox.off:hover { cursor: default; background: none; }
 .tag {
   flex: none; margin-left: 2px; padding: 0 7px; border-radius: 999px;
   background: #eef1f6; color: var(--muted); font-size: 11.5px; font-weight: 500; line-height: 18px; white-space: nowrap;
@@ -598,9 +601,10 @@ label.check { flex-direction: row; align-items: center; gap: 8px; align-self: en
 /* ---------- 窄屏（iPad 竖屏及以下）：本地列表卡片化，类型/大小/日期并到名称下方 ---------- */
 @media (max-width: 799px) {
   .lhead { display: none; }
-  .lgrid { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name act" "meta act"; padding: 0 2px; }
+  .lgrid { grid-template-columns: 40px minmax(0, 1fr) auto; grid-template-areas: "chk name act" "chk meta act"; padding: 0 2px; }
   .lrow { min-height: 60px; }
   .lrow > * { padding: 0; }
+  .lrow .c-chk { grid-area: chk; }
   .lrow .c-name { grid-area: name; padding: 10px 8px 2px 0; }
   .lrow .c-type { display: none; }
   .lrow .c-meta { display: flex; grid-area: meta; gap: 12px; padding: 0 8px 10px 0; font-size: 12px; color: var(--muted); }
@@ -680,7 +684,7 @@ label.check { flex-direction: row; align-items: center; gap: 8px; align-self: en
   .list-state { min-height: 180px; }
 
   .selbar { left: 12px; right: 12px; bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 12px); transform: none; max-width: none; padding: 8px 8px 8px 16px; }
-  .selbar #selCount, .selbar #taskSelCount { flex: 1; }
+  .selbar #selCount, .selbar #taskSelCount, .selbar #localSelCount { flex: 1; }
   /* 任务页的批量操作条分两行：第一行数量 + 取消选择，第二行四个操作等宽 */
   .selbar.wrap { flex-wrap: wrap; row-gap: 8px; }
   .selbar.wrap #taskSelCount { order: 1; }

@@ -7,7 +7,7 @@ import test from 'node:test';
 import { TaskQueue } from '../src/download/queue.js';
 import { nameProblem } from '../src/download/sanitize.js';
 import { LocalFiles, parseRange } from '../src/local/files.js';
-import { silentLog } from './helpers.js';
+import { readZip, silentLog } from './helpers.js';
 
 async function setup() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pbaidu-local-'));
@@ -194,34 +194,77 @@ test('指向下载目录外面的符号链接 / 目录联接：看得到，但�
     assert.equal(await statusOf(local.copy('外面的目录')), 403);
     assert.equal(await statusOf(local.move('a.mp4', '外面的目录/a.mp4')), 403, '不能往里面移');
     assert.equal(await statusOf(local.copy('外面的目录/secret.txt')), 403, '不能当源文件');
+    assert.equal(await statusOf(local.collect(['外面的目录'])), 403, '不能下载它');
+    // 文件夹里面的链接不跟进：指向外面的内容不会被装进压缩包
+    const inner = path.join(root, '课程.v2', '里面的链接');
+    await fs.symlink(outside, inner, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.deepEqual((await local.collect(['课程.v2'])).entries.map((e) => e.name), ['课程.v2/', '课程.v2/子目录/']);
     assert.equal(await fs.readFile(path.join(outside, 'secret.txt'), 'utf8'), 'secret', '外面的文件原样不动');
     assert.deepEqual(await names(), ['a.mp4', 'b.txt', '外面的目录', '课程.v2']);
   } finally {
     // 先拆掉链接再删外面的目录，免得递归删除顺着链接进去
+    await fs.rm(path.join(root, '课程.v2', '里面的链接'), { force: true, recursive: true }).catch(() => {});
     await fs.rm(link, { force: true, recursive: true }).catch(() => {});
     await fs.rm(outside, { recursive: true, force: true });
     await close();
   }
 });
 
-async function startMediaServer(local) {
+/**
+ * 和 server.js 的接法一致：/media 给单个文件的内容；多选先登记拿令牌（POST /api/local/download），
+ * 再用令牌取压缩包（GET /download）。settled() 等所有进行中的请求结束，用来确认"浏览器取消下载后服务端收了尾"。
+ */
+async function startLocalServer(local) {
+  const idle = new Set();
   const server = http.createServer((req, res) => {
-    const rel = new URL(req.url, 'http://x').searchParams.get('path') ?? '';
-    local.serve(req, res, rel).catch((err) => {
+    const job = handle(req, res).finally(() => idle.delete(job));
+    idle.add(job);
+  });
+  async function handle(req, res) {
+    const url = new URL(req.url, 'http://x');
+    try {
+      if (url.pathname === '/api/local/download') {
+        const text = await new Promise((resolve) => {
+          let data = '';
+          req.setEncoding('utf8');
+          req.on('data', (chunk) => (data += chunk));
+          req.on('end', () => resolve(data));
+        });
+        const token = await local.pack(JSON.parse(text).paths);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ token }));
+        return;
+      }
+      if (url.pathname === '/download') return local.sendZip(res, local.take(url.searchParams.get('token')));
+      await local.serve(req, res, url.searchParams.get('path') ?? '', { download: url.searchParams.get('download') === '1' });
+    } catch (err) {
       res.writeHead(err.status ?? 500, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end(err.message);
-    });
-  });
+    }
+  }
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const url = (rel) => `http://127.0.0.1:${server.address().port}/?path=${encodeURIComponent(rel)}`;
-  return { url, close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }) };
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const register = (rels) => fetch(`${base}/api/local/download`, { method: 'POST', body: JSON.stringify({ paths: rels }) });
+  return {
+    url: (rel, query = '') => `${base}/?path=${encodeURIComponent(rel)}${query}`,
+    /** 和页面上的流程一样：登记，再用令牌取压缩包；登记失败时返回登记那一步的响应。 */
+    zip: async (rels, options) => {
+      const res = await register(rels);
+      if (!res.ok) return res;
+      return fetch(`${base}/download?token=${encodeURIComponent((await res.json()).token)}`, options);
+    },
+    register,
+    take: (token, options) => fetch(`${base}/download?token=${encodeURIComponent(token)}`, options),
+    settled: () => Promise.all([...idle]),
+    close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }),
+  };
 }
 
 test('内容流：支持 Range，未知类型按附件下载', async () => {
   const { file, local, close } = await setup();
   await fs.writeFile(file('简介.html'), '<script>alert(1)</script>');
   await fs.writeFile(file('讲义.pdf'), '%PDF-1.4');
-  const media = await startMediaServer(local);
+  const media = await startLocalServer(local);
   const text = async (rel, options) => (await fetch(media.url(rel), options)).text();
   try {
     const whole = await fetch(media.url('a.mp4'));
@@ -267,6 +310,195 @@ test('内容流：支持 Range，未知类型按附件下载', async () => {
     assert.equal((await fetch(media.url('b.txt'))).status, 200);
     assert.equal((await fetch(media.url('../outside.txt'))).status, 403);
     assert.equal((await fetch(media.url('没有这个文件.mp4'))).status, 404);
+  } finally {
+    await media.close();
+    await close();
+  }
+});
+
+test('下载到设备：把选中的文件和文件夹收成压缩包的条目，半成品和断点文件不算内容', async () => {
+  const { file, local, busy, close } = await setup();
+  try {
+    await fs.writeFile(file('课程.v2', 'd.mp4'), 'dd');
+    await fs.writeFile(file('课程.v2', '子目录', 'e.mp4'), 'eee');
+    // 只选一个文件夹：压缩包用它的名字；文件夹在前、各自按名称，半成品和断点文件不收
+    const one = await local.collect(['课程.v2']);
+    assert.equal(one.name, '课程.v2.zip');
+    assert.deepEqual(one.entries.map((e) => [e.name, e.isDir, e.isDir ? 0 : e.size]), [
+      ['课程.v2/', true, 0],
+      ['课程.v2/子目录/', true, 0],
+      ['课程.v2/子目录/e.mp4', false, 3],
+      ['课程.v2/d.mp4', false, 2],
+    ]);
+    assert.ok(one.entries[3].mtime > 0, '条目带上修改时间');
+
+    // 选了多个：压缩包用所在文件夹的名字；文件夹在前，其余按名称（和选的先后无关）
+    const many = await local.collect(['b.txt', 'a.mp4', '课程.v2']);
+    assert.equal(many.name, '下载目录.zip');
+    assert.deepEqual(many.entries.map((e) => e.name), ['课程.v2/', '课程.v2/子目录/', '课程.v2/子目录/e.mp4', '课程.v2/d.mp4', 'a.mp4', 'b.txt']);
+    assert.deepEqual(many.entries.slice(-2).map((e) => e.size), [10, 5]);
+
+    // 在子文件夹里选：用那个子文件夹的名字
+    assert.equal((await local.collect(['课程.v2/子目录/e.mp4'])).name, '子目录.zip');
+
+    // 重复选了的、以及选了文件夹又选里面内容的：只收一次，不然压缩包里会出现同名条目
+    const twice = await local.collect(['a.mp4', '课程.v2', 'a.mp4', '课程.v2/子目录', '课程.v2/d.mp4']);
+    assert.deepEqual(twice.entries.map((e) => e.name), ['课程.v2/', '课程.v2/子目录/', '课程.v2/子目录/e.mp4', '课程.v2/d.mp4', 'a.mp4']);
+
+    // 空文件夹也给一个目录项，解压出来才有这个文件夹
+    await fs.mkdir(file('空'));
+    assert.deepEqual((await local.collect(['空'])).entries.map((e) => [e.name, e.isDir]), [['空/', true]]);
+
+    // 文件夹里有任务在下载不影响：只是读，况且下载中的半成品本来就不收
+    busy.add(file('课程.v2'));
+    assert.equal((await local.collect(['课程.v2'])).entries.length, 4);
+    busy.delete(file('课程.v2'));
+
+    // 路径写法不规范也能定位
+    assert.equal((await local.collect(['/课程.v2//'])).name, '课程.v2.zip');
+
+    assert.equal(await statusOf(local.collect([])), 400, '没有选择');
+    assert.equal(await statusOf(local.collect('a.mp4')), 400);
+    assert.equal(await statusOf(local.collect([null])), 400);
+    assert.equal(await statusOf(local.collect([''])), 400, '不能下载下载目录本身');
+    assert.equal(await statusOf(local.collect(['课程.v2/c.mp4.pbpart'])), 400, '还没下完的不能下载');
+    assert.equal(await statusOf(local.collect(['没有这个文件'])), 404);
+    assert.equal(await statusOf(local.collect(['../'])), 403);
+  } finally {
+    await close();
+  }
+});
+
+test('下载到设备（单个文件）：一律按附件给，照常支持 Range；半成品不给', async () => {
+  const { local, close } = await setup();
+  const media = await startLocalServer(local);
+  try {
+    const res = await fetch(media.url('a.mp4', '&download=1'));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'video/mp4');
+    assert.match(res.headers.get('content-disposition'), /^attachment; filename="a\.mp4"/);
+    assert.equal(await res.text(), '0123456789');
+
+    // 断点续传靠 Range
+    const part = await fetch(media.url('a.mp4', '&download=1'), { headers: { Range: 'bytes=2-5' } });
+    assert.equal(part.status, 206);
+    assert.equal(await part.text(), '2345');
+
+    assert.equal((await fetch(media.url('课程.v2/c.mp4.pbpart', '&download=1'))).status, 400, '还没下完的不能下载');
+    assert.equal((await fetch(media.url('课程.v2', '&download=1'))).status, 415, '文件夹要走压缩包');
+  } finally {
+    await media.close();
+    await close();
+  }
+});
+
+test('下载到设备（zip）：响应头、大小和内容都对；路径出问题按普通错误返回', async () => {
+  const { file, local, close } = await setup();
+  await fs.writeFile(file('课程.v2', 'd.mp4'), 'dd');
+  const media = await startLocalServer(local);
+  try {
+    const res = await media.zip(['课程.v2', 'a.mp4']);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'application/zip');
+    assert.equal(res.headers.get('content-disposition'), `attachment; filename="____.zip"; filename*=UTF-8''${encodeURIComponent('下载目录.zip')}`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    assert.equal(buf.length, Number(res.headers.get('content-length')), '声明的大小和实际一致，浏览器才能显示进度');
+    const { entries } = readZip(buf);
+    assert.deepEqual(entries.map((e) => e.name), ['课程.v2/', '课程.v2/子目录/', '课程.v2/d.mp4', 'a.mp4']);
+    assert.equal(entries[1].data.length, 0);
+    assert.equal(entries.at(-1).data.toString(), '0123456789');
+
+    // 令牌：登记拿到的地址在有效期内可以重复打开（浏览器重试），别的令牌一律不行
+    const registered = await media.register(['a.mp4']);
+    assert.equal(registered.status, 200);
+    const { token } = await registered.json();
+    assert.match(token, /^[A-Za-z0-9_-]{24}$/, '随机令牌，猜不出来');
+    assert.equal((await media.take(token)).status, 200);
+    assert.equal((await media.take(token)).status, 200);
+    assert.equal((await media.take('不存在的令牌')).status, 404);
+    assert.equal((await fetch(new URL('/download', media.url('')).href)).status, 404, '不带令牌');
+
+    // 路径的问题在登记那一步就报出来，浏览器不会开始下载
+    const bad = await media.register(['课程.v2/c.mp4.pbpart']);
+    assert.equal(bad.status, 400);
+    assert.match(await bad.text(), /还没下完/);
+    assert.equal((await media.register(['没有这个文件'])).status, 404);
+    assert.equal((await media.register([])).status, 400);
+    assert.equal((await media.register('a.mp4')).status, 400);
+  } finally {
+    await media.close();
+    await close();
+  }
+});
+
+test('下载到设备：登记过的下载过了有效期就不能再取', async () => {
+  const { root, close } = await setup();
+  const short = new LocalFiles({ downloadDir: () => root, log: silentLog, downloadTtl: 60 });
+  try {
+    const token = await short.pack(['a.mp4']);
+    assert.equal(short.take(token).name, '下载目录.zip', '有效期内可以取');
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    // take 是同步的，不能交给 statusOf
+    const expired = () => {
+      try {
+        short.take(token);
+        return '没有报错';
+      } catch (err) {
+        return err.status;
+      }
+    };
+    assert.equal(expired(), 404, '过了有效期就不行');
+    assert.equal(await statusOf(short.pack([''])), 400, '登记时路径不合法就报错');
+  } finally {
+    await close();
+  }
+});
+
+test('下载到设备：浏览器中途取消就停止发送、不算错误；发到一半读盘出错才断开连接并记日志', async () => {
+  const { file, local, close } = await setup();
+  const warnings = [];
+  local.log = { ...silentLog, warn: (message) => warnings.push(message) };
+  const media = await startLocalServer(local);
+  try {
+    // 64MB 的稀疏文件：不占磁盘，但足够大，取消时肯定还没发完
+    const big = await fs.open(file('big.bin'), 'w');
+    await big.truncate(64 * 1024 * 1024);
+    await big.close();
+    const abort = new AbortController();
+    const res = await media.zip(['big.bin'], { signal: abort.signal });
+    assert.equal(res.status, 200);
+    await res.body.getReader().read(); // 拿到第一块就取消
+    abort.abort();
+    await media.settled();
+    assert.deepEqual(warnings, [], '取消下载是正常的事，不记日志');
+
+    // 之后的下载照常
+    const again = await media.zip(['a.mp4']);
+    assert.equal(readZip(Buffer.from(await again.arrayBuffer())).entries[0].data.toString(), '0123456789');
+
+    // 清单收好之后文件没了：已经发出去了开头，只能把连接掐断
+    const bundle = {
+      name: 'x.zip',
+      entries: [
+        { name: 'a.mp4', abs: file('a.mp4'), size: 10, mtime: 0, isDir: false },
+        { name: 'gone.mp4', abs: file('gone.mp4'), size: 1, mtime: 0, isDir: false },
+      ],
+    };
+    let sent;
+    const server = http.createServer((req, res) => {
+      sent = local.sendZip(res, bundle);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const broken = await fetch(`http://127.0.0.1:${server.address().port}/download`, { method: 'POST' }).catch(() => null);
+      await broken?.text().catch(() => '');
+      await sent;
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /发送压缩包中断/);
   } finally {
     await media.close();
     await close();

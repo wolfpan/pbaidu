@@ -206,6 +206,7 @@
       <p class="hint">下载目录 <code id="localRoot"></code><span id="localSummary"></span><span id="localDisk" hidden></span></p>
       <div class="table-wrap files" id="localWrap">
         <div class="lgrid lhead">
+          <div class="th"><label class="checkbox"><input type="checkbox" id="localCheckAll" title="全选" aria-label="全选"></label></div>
           <div class="th">名称</div>
           <div class="th">类型</div>
           <div class="th num">大小</div>
@@ -214,6 +215,11 @@
         </div>
         <div id="localBody"></div>
       </div>
+    </div>
+    <div class="selbar" id="localSelbar" hidden>
+      <span id="localSelCount"></span>
+      <button class="btn primary" id="btnLocalDownload" type="button">下载到本地</button>
+      <button class="btn" id="btnLocalClearSelection" type="button">取消选择</button>
     </div>
   </section>
 

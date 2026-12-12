@@ -27,8 +27,8 @@ const state = {
   wasPending: false,
   logs: [],
   loopbackOnly: true,
-  // 「本地」页：当前目录、条目、筛选与排序
-  local: { dir: '', parent: null, root: '', entries: [], filter: 'all', sortKey: 'name', sortDir: 1, focusPath: null, refreshTimer: 0, drawer: null, seq: 0 },
+  // 「本地」页：当前目录、条目、筛选、排序与多选
+  local: { dir: '', parent: null, root: '', entries: [], filter: 'all', sortKey: 'name', sortDir: 1, focusPath: null, refreshTimer: 0, drawer: null, seq: 0, sel: new Set() },
   badAvatars: new Set(),
 };
 
@@ -436,7 +436,7 @@ function renderSelection() {
 
 /** 底部悬浮选择条会盖住列表末尾，需要预留空间：只看当前页面（选择状态切页后仍保留）。 */
 function syncSelectionClass() {
-  const n = state.tab === 'files' ? state.selected.size : state.tab === 'tasks' ? state.taskSel.size : 0;
+  const n = state.tab === 'files' ? state.selected.size : state.tab === 'tasks' ? state.taskSel.size : state.tab === 'local' ? state.local.sel.size : 0;
   document.body.classList.toggle('has-selection', n > 0);
 }
 
@@ -918,7 +918,13 @@ function localCrumbs(dir) {
 function localRow(e) {
   const tags = `${e.locked ? '<span class="tag busy">下载中</span>' : ''}${e.partial && !e.locked ? '<span class="tag">未完成</span>' : ''}`;
   const label = esc(typeLabel(e));
-  return `<div class="lgrid lrow ${e.isDir ? 'isdir' : 'isfile'}${e.partial ? ' partial' : ''}" data-path="${esc(e.path)}" title="${esc(localAbs(e.path))}">
+  // 半成品没法下载到设备，不给勾选
+  const selected = local.sel.has(e.path);
+  const chk = e.partial
+    ? '<div class="c-chk"><label class="checkbox off" title="还没下完"><input type="checkbox" disabled></label></div>'
+    : `<div class="c-chk"><label class="checkbox"><input type="checkbox"${selected ? ' checked' : ''} aria-label="选择 ${esc(e.name)}"></label></div>`;
+  return `<div class="lgrid lrow ${e.isDir ? 'isdir' : 'isfile'}${e.partial ? ' partial' : ''}${selected ? ' selected' : ''}" data-path="${esc(e.path)}" title="${esc(localAbs(e.path))}">
+    ${chk}
     <div class="c-name"><div class="name-cell">${localIcon(e)}<span class="fname">${esc(e.name)}</span>${tags}</div></div>
     <div class="c-type">${label}</div>
     <div class="c-meta"><span class="size">${e.isDir ? '—' : fmtBytes(e.size)}</span><span class="mtype">${label}</span><span class="time">${fmtTime(e.createdAt)}</span></div>
@@ -929,11 +935,19 @@ function localRow(e) {
 async function loadLocal(dir, { quiet = false } = {}) {
   const body = $('#localBody');
   const seq = ++local.seq;
+  // 换了目录，原来勾选的已经不在眼前；原地刷新则保留
+  if (dir !== local.dir && local.sel.size) {
+    local.sel.clear();
+    renderLocalSelection();
+  }
   if (!quiet) body.innerHTML = listState({ text: '正在读取…', loading: true });
   try {
     const data = await api(`/api/local/list?path=${encodeURIComponent(dir)}`);
     if (seq !== local.seq) return; // 期间用户又点了别的目录，以最后一次为准
     Object.assign(local, { dir: data.path, parent: data.parent, root: data.root, disk: data.disk, entries: data.list });
+    // 勾选的条目被移走或删掉了，就移出选择
+    const alive = new Set(local.entries.filter((e) => !e.partial).map((e) => e.path));
+    for (const p of local.sel) if (!alive.has(p)) local.sel.delete(p);
     renderLocal();
   } catch (err) {
     // 后台刷新失败不打扰：下次切到本页、或做完操作之后还会再读
@@ -988,11 +1002,69 @@ function renderLocal() {
     local.focusPath = null;
     $('.row-more', row)?.focus({ preventScroll: true });
   }
+  renderLocalSelection();
 }
 
 function renderLocalSort() {
   $('#localSortKey').value = local.sortKey;
   $('#localSortDir').textContent = local.sortDir === 1 ? '↑' : '↓';
+}
+
+/* ----- 多选 → 下载到本地 ----- */
+function renderLocalSelection() {
+  const shown = sortedLocal().filter((e) => !e.partial);
+  $('#localCheckAll').checked = shown.length > 0 && shown.every((e) => local.sel.has(e.path));
+  $('#localSelbar').hidden = local.sel.size === 0;
+  $('#localSelCount').textContent = `已选 ${local.sel.size} 项`;
+  syncSelectionClass();
+}
+
+function setLocalSelected(path, on) {
+  if (on) local.sel.add(path);
+  else local.sel.delete(path);
+  const row = $$('#localBody .lrow').find((el) => el.dataset.path === path);
+  if (row) {
+    row.classList.toggle('selected', on);
+    $('input[type="checkbox"]', row).checked = on;
+  }
+  renderLocalSelection();
+}
+
+/**
+ * 保存到当前设备，也就是打开控制台的这台手机或电脑。
+ * 只有一个文件时直接给原文件，浏览器能断点续传；多个或带文件夹时，由服务端边读边打成一个 zip。
+ */
+async function saveToDevice(entries) {
+  const frame = downloadFrame();
+  if (entries.length === 1 && !entries[0].isDir) {
+    frame.src = `${mediaUrl(entries[0])}&download=1`;
+    return;
+  }
+  // 选中的路径可能有成千上万个，放不进地址栏：先交给服务端登记，换回一个带令牌的地址
+  const { token } = await api('/api/local/download', { method: 'POST', body: { paths: entries.map((e) => e.path) } });
+  frame.src = `/download?token=${encodeURIComponent(token)}`;
+}
+
+/** 发起下载用的隐藏框架。正常下载时浏览器不会触发它的 load；触发了说明服务端返回的是错误信息。 */
+function downloadFrame() {
+  let frame = $('#downloadFrame');
+  if (!frame) {
+    frame = document.createElement('iframe');
+    frame.id = 'downloadFrame';
+    frame.hidden = true;
+    document.body.append(frame);
+  }
+  frame.onload = () => {
+    const text = frame.contentDocument?.body?.textContent?.trim() ?? '';
+    try {
+      const data = JSON.parse(text);
+      if (data.code === 'LOGIN') $('#loginMask').hidden = false;
+      else if (data.error) toast(data.error, 'error', 8000);
+    } catch {
+      /* 不是接口错误 */
+    }
+  };
+  return frame;
 }
 
 /** 任务状态一变（开始下载、完成、暂停、移除），下载目录里的文件名和占用情况就会跟着变。 */
@@ -1722,6 +1794,36 @@ function bind() {
     if (entry.isDir) loadLocal(entry.path);
     else if (canPreview(entry)) openPreview(entry);
     else openDrawer(entry);
+  });
+  $('#localWrap').addEventListener('change', (e) => {
+    if (e.target.type !== 'checkbox') return;
+    // 全选只管当前列表里看得见、也勾得了的条目
+    if (e.target.id === 'localCheckAll') {
+      local.sel.clear();
+      if (e.target.checked) for (const entry of sortedLocal()) if (!entry.partial) local.sel.add(entry.path);
+      renderLocal();
+      return;
+    }
+    const row = e.target.closest('.lrow[data-path]');
+    if (row) setLocalSelected(row.dataset.path, e.target.checked);
+  });
+  $('#btnLocalDownload').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      await saveToDevice(local.entries.filter((entry) => local.sel.has(entry.path)));
+    } catch (err) {
+      toast(err.message, 'error', 8000);
+      return;
+    } finally {
+      btn.disabled = false;
+    }
+    local.sel.clear();
+    renderLocal();
+  });
+  $('#btnLocalClearSelection').addEventListener('click', () => {
+    local.sel.clear();
+    renderLocal();
   });
 
   /* 本地：抽屉里的操作 */

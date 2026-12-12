@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { SpeedLimiter } from '../src/download/limiter.js';
@@ -239,4 +240,126 @@ export function makeTask(mock, overrides = {}) {
   };
   ORIGINAL_DLINK.set(task, task.dlink);
   return task;
+}
+
+const SIG = { local: 0x04034b50, descriptor: 0x08074b50, central: 0x02014b50, eocd: 0x06054b50, eocd64: 0x06064b50, locator64: 0x07064b50 };
+
+/**
+ * 按 zip 规范把一个压缩包读一遍：从结尾记录找到中央目录，再顺着偏移回到每个条目，
+ * 取出它的位置、大小、校验值和内容。测试用它核对写出来的结构，不依赖解压库。
+ */
+export function readZip(buf) {
+  const u16 = (at) => buf.readUInt16LE(at);
+  const u32 = (at) => buf.readUInt32LE(at);
+  const u64 = (at) => Number(buf.readBigUInt64LE(at));
+
+  // 普通的结尾记录固定 22 字节，在文件最后
+  const eocd = buf.length - 22;
+  assert.equal(u32(eocd), SIG.eocd, '结尾记录应该在文件最后');
+  assert.equal(u16(eocd + 20), 0, '没有注释');
+  let count = u16(eocd + 8);
+  let centralSize = u32(eocd + 12);
+  let centralAt = u32(eocd + 16);
+  let zip64 = false;
+  if (count === 0xffff || centralAt === 0xffffffff) {
+    // 真正的数值在 ZIP64 结尾记录里，它前面的定位器记着它的位置
+    zip64 = true;
+    const locator = eocd - 20;
+    assert.equal(u32(locator), SIG.locator64);
+    const record = u64(locator + 8);
+    assert.equal(u32(record), SIG.eocd64);
+    assert.equal(record + 56, locator, 'ZIP64 结尾记录应该紧挨着定位器');
+    assert.equal(u64(record + 4), 44, '记录长度不含签名和长度字段本身');
+    count = u64(record + 24);
+    centralSize = u64(record + 40);
+    centralAt = u64(record + 48);
+  }
+  assert.equal(centralAt + centralSize, eocd - (zip64 ? 56 + 20 : 0), '中央目录应该正好接到结尾记录');
+
+  const extras = (at, len) => {
+    const out = {};
+    for (let p = at; p < at + len; ) {
+      const id = u16(p);
+      const size = u16(p + 2);
+      out[id] = { at: p + 4, size };
+      p += 4 + size;
+    }
+    return out;
+  };
+
+  const entries = [];
+  let p = centralAt;
+  for (let i = 0; i < count; i += 1) {
+    assert.equal(u32(p), SIG.central, `第 ${i} 个中央目录项的签名`);
+    const flags = u16(p + 8);
+    const nameLen = u16(p + 28);
+    assert.equal(u16(p + 32), 0, '没有注释');
+    const wide = u32(p + 24) === 0xffffffff; // 大小放不进 4 字节，被顶替成 0xFFFFFFFF
+    const far = u32(p + 42) === 0xffffffff; // 本地文件头的位置放不进 4 字节
+    const x = extras(p + 46 + nameLen, u16(p + 30));
+    let size = u32(p + 24);
+    let packed = u32(p + 20);
+    let at = u32(p + 42);
+    if (wide || far) {
+      // ZIP64 附加字段里只有被顶替的那几项，顺序固定
+      assert.ok(x[1], '用了 ZIP64 的条目要带 0x0001 附加字段');
+      let q = x[1].at;
+      if (size === 0xffffffff) { size = u64(q); q += 8; }
+      if (packed === 0xffffffff) { packed = u64(q); q += 8; }
+      if (at === 0xffffffff) { at = u64(q); q += 8; }
+      assert.equal(q, x[1].at + x[1].size, '0x0001 附加字段的长度应与被顶替的项数一致');
+    } else {
+      assert.equal(x[1], undefined, '用不到 ZIP64 的条目不该带 0x0001 附加字段');
+    }
+    assert.equal(packed, size, '只存储不压缩，压缩前后一样大');
+    assert.equal(u16(p + 6), wide || far ? 45 : 20, '用到 ZIP64 的条目要求解压工具支持 45 版');
+
+    const name = buf.subarray(p + 46, p + 46 + nameLen).toString();
+    // 回到本地文件头：标志、文件名要和中央目录一致，内容紧跟在头后面
+    assert.equal(u32(at), SIG.local, `「${name}」的本地文件头`);
+    assert.equal(u16(at + 6), flags);
+    assert.equal(buf.subarray(at + 30, at + 30 + nameLen).toString(), name);
+    // 本地文件头里只有大小会放不下，所以只有"大小放不下"时才带 0x0001 字段（两个 8 字节的大小）
+    const localX = extras(at + 30 + nameLen, u16(at + 28));
+    assert.equal(u16(at + 4), wide ? 45 : 20);
+    if (wide) {
+      assert.equal(localX[1]?.size, 16, '本地文件头的 ZIP64 字段是两个 8 字节的大小');
+      assert.equal(u64(localX[1].at), size);
+      assert.equal(u64(localX[1].at + 8), size);
+    } else {
+      assert.equal(localX[1], undefined, '大小放得下时本地文件头不带 0x0001 字段');
+    }
+    const dataAt = at + 30 + nameLen + u16(at + 28);
+    const data = buf.subarray(dataAt, dataAt + size);
+    // 数据描述符：签名 + 校验值 + 两个大小，和中央目录里的对得上
+    assert.equal(u32(dataAt + size), SIG.descriptor);
+    assert.equal(u32(dataAt + size + 4), u32(p + 16));
+    if (wide) {
+      assert.equal(u64(dataAt + size + 8), size);
+      assert.equal(u64(dataAt + size + 16), size);
+    } else {
+      assert.equal(u32(dataAt + size + 8), size);
+      assert.equal(u32(dataAt + size + 12), size);
+    }
+
+    entries.push({
+      name,
+      size,
+      crc: u32(p + 16),
+      flags,
+      method: u16(p + 10),
+      time: u16(p + 12),
+      date: u16(p + 14),
+      version: u16(p + 6),
+      attrs: u32(p + 38),
+      wide,
+      far,
+      extraIds: Object.keys(x).map(Number),
+      mtime: x[0x5455] ? u32(x[0x5455].at + 1) * 1000 : null,
+      data,
+    });
+    p += 46 + nameLen + u16(p + 30);
+  }
+  assert.equal(p, centralAt + centralSize, '中央目录的条目应该一个接一个排满');
+  return { entries, zip64 };
 }
