@@ -112,6 +112,8 @@ const VIP_LABEL = { 0: '普通用户', 1: '会员', 2: '超级会员' };
 /* ---------- 标签页 ---------- */
 function showTab(name) {
   state.tab = name;
+  // 样式要按当前页面区分（比如设置页的提示居中），记在 body 上
+  document.body.dataset.tab = name;
   $$('#tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
   window.scrollTo(0, 0);

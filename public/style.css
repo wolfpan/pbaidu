@@ -518,6 +518,10 @@ label.check { flex-direction: row; align-items: center; gap: 8px; align-self: en
   max-width: min(420px, calc(100vw - 40px)); pointer-events: none;
 }
 .modal-toasts { position: absolute; left: 0; right: 0; bottom: 12px; z-index: 2; align-items: center; max-width: none; padding: 0 16px; }
+/* 设置页是居中的窄表单，提示跟着居中；其它页面的操作多在右侧，保持贴右下角 */
+@media (min-width: 640px) {
+  body[data-tab="settings"] .toasts:not(.modal-toasts) { right: auto; left: 50%; transform: translateX(-50%); align-items: center; }
+}
 .toast {
   pointer-events: auto; cursor: pointer; max-width: 100%;
   padding: 10px 16px; border-radius: 10px; background: #1d2433; color: #fff;
