@@ -41,6 +41,33 @@ const within = (parent, child) => path.relative(parent, child) !== '' && !outsid
 /** 文件夹在前，各自按名称。 */
 const byKindAndName = (a, b) => (a.isDir === b.isDir ? 0 : a.isDir ? -1 : 1) || a.name.localeCompare(b.name, 'zh-CN');
 
+/**
+ * 递归统计文件夹里所有文件的数量、总大小和未完成数（列表顶部的汇总用）。
+ * 和列表一样不展示断点文件；符号链接不跟进，免得统计到下载目录外面或绕圈。
+ */
+async function statsOf(dir) {
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  const parts = await Promise.all(
+    entries.map(async (e) => {
+      if (e.name.endsWith(`${PART_EXT}.json`)) return null;
+      const abs = path.join(dir, e.name);
+      if (e.isDirectory()) return statsOf(abs).catch(() => null);
+      if (!e.isFile()) return null;
+      const st = await fs.stat(abs).catch(() => null);
+      if (!st) return null;
+      return { files: 1, size: st.size, partial: e.name.endsWith(PART_EXT) ? 1 : 0 };
+    }),
+  );
+  const total = { files: 0, size: 0, partial: 0 };
+  for (const p of parts) {
+    if (!p) continue;
+    total.files += p.files;
+    total.size += p.size;
+    total.partial += p.partial;
+  }
+  return total;
+}
+
 /** 登记好的下载多久之内可以来取：只需覆盖"登记完马上开始下载"和浏览器的自动重试。 */
 const DOWNLOAD_TTL = 10 * 60_000;
 
@@ -185,30 +212,33 @@ export class LocalFiles {
     const dir = await this.#dir(rel);
     const current = this.#rel(dir);
     const entries = await fs.readdir(dir, { withFileTypes: true });
-    const list = await Promise.all(
-      entries
-        // 断点文件是内部状态，不展示；半成品文件保留，由界面标注"未完成"
-        .filter((e) => !e.name.endsWith(`${PART_EXT}.json`))
-        .map(async (e) => {
-          const abs = path.join(dir, e.name);
-          const st = await fs.stat(abs).catch(() => null); // 列到一半被删掉的直接跳过
-          if (!st || (!st.isFile() && !st.isDirectory())) return null;
-          const partial = st.isFile() && e.name.endsWith(PART_EXT);
-          const base = partial ? e.name.slice(0, -PART_EXT.length) : e.name;
-          return {
-            name: e.name,
-            path: this.#rel(abs),
-            isDir: st.isDirectory(),
-            size: st.isFile() ? st.size : 0,
-            mtime: st.mtimeMs,
-            // 下载完成时会把修改时间改成网盘上的时间，所以"下载日期"取创建时间（即开始落盘的时间）
-            createdAt: st.birthtimeMs || st.ctimeMs || st.mtimeMs,
-            ext: st.isDirectory() ? '' : path.extname(base).slice(1).toLowerCase(),
-            partial,
-            locked: !!this.lockOf?.(abs),
-          };
-        }),
-    );
+    const [list, stats] = await Promise.all([
+      Promise.all(
+        entries
+          // 断点文件是内部状态，不展示；半成品文件保留，由界面标注"未完成"
+          .filter((e) => !e.name.endsWith(`${PART_EXT}.json`))
+          .map(async (e) => {
+            const abs = path.join(dir, e.name);
+            const st = await fs.stat(abs).catch(() => null); // 列到一半被删掉的直接跳过
+            if (!st || (!st.isFile() && !st.isDirectory())) return null;
+            const partial = st.isFile() && e.name.endsWith(PART_EXT);
+            const base = partial ? e.name.slice(0, -PART_EXT.length) : e.name;
+            return {
+              name: e.name,
+              path: this.#rel(abs),
+              isDir: st.isDirectory(),
+              size: st.isFile() ? st.size : 0,
+              mtime: st.mtimeMs,
+              // 下载完成时会把修改时间改成网盘上的时间，所以"下载日期"取创建时间（即开始落盘的时间）
+              createdAt: st.birthtimeMs || st.ctimeMs || st.mtimeMs,
+              ext: st.isDirectory() ? '' : path.extname(base).slice(1).toLowerCase(),
+              partial,
+              locked: !!this.lockOf?.(abs),
+            };
+          }),
+      ),
+      statsOf(dir),
+    ]);
     // 下载目录所在分区还剩多少空间：块数以 frsize 为单位（POSIX 定义），个别文件系统没有时退回 bsize；
     // bavail 是普通用户还能用的量（ext4 给 root 预留的不算），和 df 的 Avail 一致
     const disk = await fs
@@ -218,7 +248,7 @@ export class LocalFiles {
         return { free: Number(s.bavail * unit), total: Number(s.blocks * unit) };
       })
       .catch(() => null);
-    return { path: current, parent: current === '' ? null : splitRel(current).parent, root: this.#root, disk, list: list.filter(Boolean) };
+    return { path: current, parent: current === '' ? null : splitRel(current).parent, root: this.#root, disk, stats, list: list.filter(Boolean) };
   }
 
   /** 路径对应的绝对路径（给"在文件管理器中打开"用）。 */

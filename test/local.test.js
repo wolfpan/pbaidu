@@ -71,6 +71,18 @@ test('列目录：半成品带标记，断点文件不展示', async () => {
   }
 });
 
+test('列目录：汇总统计包含子文件夹里的文件，断点文件不算', async () => {
+  const { file, local, close } = await setup();
+  try {
+    await fs.writeFile(file('课程.v2', '子目录', 'e.bin'), '123456789012345');
+    assert.deepEqual((await local.list('')).stats, { files: 4, size: 34, partial: 1 });
+    assert.deepEqual((await local.list('课程.v2')).stats, { files: 2, size: 19, partial: 1 });
+    assert.deepEqual((await local.list('课程.v2/子目录')).stats, { files: 1, size: 15, partial: 0 });
+  } finally {
+    await close();
+  }
+});
+
 test('列目录：正在写入的条目带占用标记；越界与不存在的路径被拒绝', async () => {
   const { root, file, local, busy, byName, close } = await setup();
   try {

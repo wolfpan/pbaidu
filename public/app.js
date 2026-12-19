@@ -28,7 +28,7 @@ const state = {
   logs: [],
   loopbackOnly: true,
   // 「本地」页：当前目录、条目、筛选、排序与多选
-  local: { dir: '', parent: null, root: '', entries: [], filter: 'all', sortKey: 'name', sortDir: 1, focusPath: null, refreshTimer: 0, drawer: null, seq: 0, sel: new Set() },
+  local: { dir: '', parent: null, root: '', entries: [], stats: { files: 0, size: 0, partial: 0 }, filter: 'all', sortKey: 'name', sortDir: 1, focusPath: null, refreshTimer: 0, drawer: null, seq: 0, sel: new Set() },
   badAvatars: new Set(),
 };
 
@@ -994,7 +994,7 @@ async function loadLocal(dir, { quiet = false } = {}) {
   try {
     const data = await api(`/api/local/list?path=${encodeURIComponent(dir)}`);
     if (seq !== local.seq) return; // 期间用户又点了别的目录，以最后一次为准
-    Object.assign(local, { dir: data.path, parent: data.parent, root: data.root, disk: data.disk, entries: data.list });
+    Object.assign(local, { dir: data.path, parent: data.parent, root: data.root, disk: data.disk, stats: data.stats, entries: data.list });
     // 勾选的条目被移走或删掉了，就移出选择
     const alive = new Set(local.entries.filter((e) => !e.partial).map((e) => e.path));
     for (const p of local.sel) if (!alive.has(p)) local.sel.delete(p);
@@ -1019,10 +1019,10 @@ function renderLocal() {
   $('#btnLocalUp').title = local.parent === null ? '已经在下载目录的根' : `返回 ${local.parent.split('/').pop() || '下载目录'}`;
   $('#localRoot').textContent = local.root;
   $('#localRoot').title = local.root;
-  const files = local.entries.filter((e) => !e.isDir);
-  const partial = files.filter((e) => e.partial).length;
-  $('#localSummary').textContent = `　${local.entries.length} 项，${files.length} 个文件共 ${fmtBytes(files.reduce((sum, e) => sum + e.size, 0))}`
-    + (partial ? `，其中 ${partial} 个还没下完` : '');
+  // 文件数、总大小和未完成数包含文件夹及子文件夹里的所有文件
+  const stats = local.stats;
+  $('#localSummary').textContent = `　${local.entries.length} 项，${stats.files} 个文件共 ${fmtBytes(stats.size)}`
+    + (stats.partial ? `，其中 ${stats.partial} 个还没下完` : '');
   const disk = $('#localDisk');
   disk.hidden = !local.disk;
   if (local.disk) {
