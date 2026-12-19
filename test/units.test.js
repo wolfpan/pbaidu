@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { isUnderFolder, normalizeAppFolder, normalizeConfig, publicSettings } from '../src/config.js';
+import { findDownloaded } from '../src/download/downloaded.js';
 import { bitmapToHex, chunkLength, chunkRange, hexToBitmap, MAX_CHUNKS, planChunks } from '../src/download/planner.js';
 import { sanitizeName, sanitizeRelDir } from '../src/download/sanitize.js';
 import { parseContentRange } from '../src/util.js';
@@ -109,4 +113,45 @@ test('Content-Range 解析', () => {
   assert.deepEqual(parseContentRange('bytes 500-999/*'), { start: 500, end: 999, total: null });
   assert.equal(parseContentRange(undefined), null);
   assert.equal(parseContentRange('garbage'), null);
+});
+
+test('已下载判定：任务历史与期望路径两条来源', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pbaidu-dl-'));
+  try {
+    const config = { downloadDir: path.join(dir, 'downloads'), appFolder: '/apps/pbaidu' };
+    await fs.mkdir(path.join(config.downloadDir, 'sub'), { recursive: true });
+    const entry = { fsId: '42', path: '/apps/pbaidu/sub/a.bin', name: 'a.bin', size: 5 };
+    const expected = path.join(config.downloadDir, 'sub', 'a.bin');
+
+    assert.equal(await findDownloaded({ tasks: [], config, entry }), null, '本地没有文件');
+
+    // 历史被清空后仍靠期望路径认出
+    await fs.writeFile(expected, '12345');
+    assert.equal(await findDownloaded({ tasks: [], config, entry }), expected);
+    assert.equal(await findDownloaded({ tasks: [], config, entry: { ...entry, size: 6 } }), null, '大小不一致不算');
+
+    // 同名的是目录不算
+    const dirName = { ...entry, fsId: '43', name: 'folder-name' };
+    await fs.mkdir(path.join(config.downloadDir, 'sub', 'folder-name'));
+    assert.equal(await findDownloaded({ tasks: [], config, entry: dirName }), null);
+
+    // rename 策略的另存产物靠历史命中
+    const renamed = path.join(config.downloadDir, 'sub', 'a (1).bin');
+    await fs.writeFile(renamed, '12345');
+    const doneTask = { fsId: '42', status: 'done', finalPath: renamed };
+    assert.equal(await findDownloaded({ tasks: [doneTask], config, entry: { ...entry, name: 'b.bin' } }), renamed);
+    // skipped 任务的历史同样算
+    const skippedTask = { fsId: '44', status: 'skipped', finalPath: renamed };
+    assert.equal(await findDownloaded({ tasks: [skippedTask], config, entry: { ...entry, fsId: '44', name: 'b.bin' } }), renamed);
+
+    // 历史里的成品被删掉、期望路径也没有 → 未下载
+    await fs.rm(expected);
+    assert.equal(await findDownloaded({ tasks: [{ fsId: '42', status: 'done', finalPath: expected }], config, entry }), null);
+
+    // stat 出错（非法路径）不抛，按未下载处理
+    const badTask = { fsId: '45', status: 'done', finalPath: path.join(dir, 'bad\0file') };
+    assert.equal(await findDownloaded({ tasks: [badTask], config, entry: { ...entry, fsId: '45' } }), null);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });

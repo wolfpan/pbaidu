@@ -455,18 +455,66 @@ function setSelected(fsId, on) {
   renderSelection();
 }
 
+let pendingRedownload = null;
+
+/** 询问已下载过的文件怎么办：返回 'skip' | 'all' | 'cancel'（Esc / 点遮罩 / 取消按钮都算 cancel）。 */
+function askRedownload({ total, downloaded, folders, firstName }) {
+  const dlg = $('#redownloadDialog');
+  const single = total === 1 && !folders;
+  const allDownloaded = downloaded === total && !folders;
+  $('#redownloadText').textContent = single
+    ? `「${firstName}」已下载过，是否重新下载？`
+    : allDownloaded
+      ? `选中的 ${total} 个文件都已下载过`
+      : `${total} 个文件中 ${downloaded} 个已下载过`;
+  $('#redownloadNote').hidden = !folders;
+  const skipBtn = $('#btnRedownloadSkip');
+  const allBtn = $('#btnRedownloadAll');
+  skipBtn.hidden = allDownloaded;
+  skipBtn.classList.toggle('primary', !allDownloaded);
+  allBtn.classList.toggle('primary', allDownloaded);
+  allBtn.textContent = single ? '重新下载' : '全部重新下载';
+  pendingRedownload?.('cancel');
+  return new Promise((resolve) => {
+    pendingRedownload = resolve;
+    openDialog(dlg);
+  });
+}
+
 async function downloadEntries(entries) {
   if (!entries.length) return;
   try {
-    const r = await api('/api/tasks', { method: 'POST', body: { items: entries.map((e) => ({ ...e })) } });
+    const files = entries.filter((e) => !e.isdir);
+    let opts = {};
+    if (files.length) {
+      // 文件夹也带上：预检不展开它，只用来统计数量（弹窗里的「文件夹内的文件同样处理」）
+      const pre = await api('/api/tasks/precheck', { method: 'POST', body: { items: entries.map((e) => ({ ...e })) } });
+      const downloaded = pre.results.filter((r) => r.downloaded);
+      if (downloaded.length) {
+        const first = files.find((f) => f.path === downloaded[0].path);
+        const choice = await askRedownload({
+          total: files.length,
+          downloaded: downloaded.length,
+          folders: pre.folders,
+          firstName: first?.name ?? downloaded[0].path.split('/').pop(),
+        });
+        if (choice === 'cancel') return;
+        opts = choice === 'skip' ? { skipDownloaded: true } : { force: true };
+      }
+    }
+    const r = await api('/api/tasks', { method: 'POST', body: { items: entries.map((e) => ({ ...e })), ...opts } });
     const parts = [];
     if (r.added) parts.push(`已加入 ${r.added} 个文件`);
     if (r.folders) parts.push(`正在展开 ${r.folders} 个文件夹`);
     if (r.duplicates) parts.push(`${r.duplicates} 个已在队列中`);
+    if (r.alreadyDownloaded) parts.push(`已跳过 ${r.alreadyDownloaded} 个已下载`);
     toast(parts.join('，') || '没有新增任务', 'success');
-    state.selected.clear();
-    renderFiles();
-    showTab('tasks');
+    // 什么都没加（全被跳过或已在队列里）：留在文件页，别把用户带到空荡荡的任务页
+    if (r.added || r.folders) {
+      state.selected.clear();
+      renderFiles();
+      showTab('tasks');
+    }
   } catch (err) {
     toast(err.message, 'error', 8000);
   }
@@ -1529,9 +1577,10 @@ function connectEvents() {
   on('expand', (job) => {
     state.expansions.set(job.id, job);
     if (job.done) {
+      const skipped = job.skippedDownloaded ? `，跳过 ${job.skippedDownloaded} 个已下载` : '';
       if (job.error) toast(`展开文件夹失败：${job.error}`, 'error', 8000);
       else if (job.found === 0) toast('文件夹里没有文件', 'info');
-      else toast(`文件夹展开完成：${job.found} 个文件，新增 ${job.added} 个任务`, 'success');
+      else toast(`文件夹展开完成：${job.found} 个文件，新增 ${job.added} 个任务${skipped}`, 'success');
     }
   });
 }
@@ -1701,6 +1750,34 @@ function bind() {
   $('#btnClearSelection').addEventListener('click', () => {
     state.selected.clear();
     renderFiles();
+  });
+
+  /* 文件：已下载过时的重新下载询问 */
+  const redownloadDlg = $('#redownloadDialog');
+  const settleRedownload = (choice) => {
+    const resolve = pendingRedownload;
+    pendingRedownload = null;
+    resolve?.(choice);
+  };
+  // Esc：自己关弹窗并落定取消，不依赖 close 事件（实测内嵌浏览器按 Esc 只触发 cancel）
+  redownloadDlg.addEventListener('cancel', (e) => {
+    e.preventDefault();
+    closeDialog(redownloadDlg);
+    settleRedownload('cancel');
+  });
+  redownloadDlg.addEventListener('click', (e) => {
+    if (e.target === redownloadDlg || e.target.closest('[data-close]')) {
+      closeDialog(redownloadDlg);
+      return settleRedownload('cancel');
+    }
+    const btn = e.target.closest('[data-redownload]');
+    if (!btn) return;
+    closeDialog(redownloadDlg);
+    settleRedownload(btn.dataset.redownload);
+  });
+  redownloadDlg.addEventListener('close', () => {
+    syncDialogOpen();
+    settleRedownload('cancel');
   });
 
   /* 任务：筛选、排序 */

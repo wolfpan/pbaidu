@@ -26,7 +26,7 @@ const CHUNK_STATE_SAVE_MS = 3000;
 /**
  * 单个文件的分块并发下载。
  * ctx 提供：config()、log、speed（限速器）、currentToken()、recoverToken(tokenUsed)、
- *          refreshDlink(task)、chooseTarget(dir, task)、finalNameFor(dir, base, size, planned)、progress(task)
+ *          refreshDlink(task)、chooseTarget(dir, task)、finalNameFor(dir, base, size, planned, task)、progress(task)
  */
 export class FileDownload {
   constructor(task, ctx) {
@@ -605,7 +605,7 @@ export class FileDownload {
     if (t.serverMtime > 0) await fs.utimes(t.partialPath, t.serverMtime, t.serverMtime).catch(() => {});
     const dir = path.dirname(t.partialPath);
     const base = path.basename(t.partialPath, PART_EXT);
-    const final = await this.ctx.finalNameFor(dir, base, t.size, t.finalPath);
+    const final = await this.ctx.finalNameFor(dir, base, t.size, t.finalPath, t);
     if (final.skip) {
       await Promise.all([fs.rm(t.partialPath, { force: true }), fs.rm(t.sidecarPath, { force: true })]);
       t.finalPath = final.existingPath;

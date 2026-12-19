@@ -5,6 +5,7 @@ import { isUnderFolder } from '../config.js';
 import { createDebouncedSaver, readJson, writeJsonAtomic } from '../store/jsonStore.js';
 import { backoffMs, formatBytes, isAbort, looksLikeMd5, randomId } from '../util.js';
 import { DownloadError } from './errors.js';
+import { findDownloaded } from './downloaded.js';
 import { FileDownload, PART_EXT } from './engine.js';
 import { SpeedLimiter } from './limiter.js';
 import { sanitizeRelDir } from './sanitize.js';
@@ -49,6 +50,12 @@ function hasValidDlink(task) {
   return !!task.dlink && Date.now() < (task.dlinkExpiresAt ?? 0);
 }
 
+/** 用户明确要求重新下载时，跳过类策略升级为另存，避免又被静默跳过；覆盖策略保持覆盖。 */
+function effectivePolicy(task, policy) {
+  if (task?.force && (policy === 'skip' || policy === 'skip-if-same')) return 'rename';
+  return policy;
+}
+
 export function newTask(entry, rootLen) {
   return {
     id: randomId('t_'),
@@ -78,6 +85,7 @@ export function newTask(entry, rootLen) {
     tokenUsed: null,
     singleStream: false,
     md5Check: null,
+    force: false, // 用户明确要求重新下载
     finalPath: null,
     partialPath: null,
     sidecarPath: null,
@@ -139,9 +147,10 @@ export class TaskQueue {
         task.dlinkExpiresAt = Date.now() + DLINK_TTL_MS;
         if (looksLikeMd5(meta.md5)) task.md5 = meta.md5;
       },
-      chooseTarget: (dir, task) => chooseTarget(dir, task.name, task.size, this.config.sameNamePolicy),
-      finalNameFor: (dir, base, size, planned) =>
-        finalNameFor(dir, base, size, planned, this.config.sameNamePolicy),
+      chooseTarget: (dir, task) =>
+        chooseTarget(dir, task.name, task.size, effectivePolicy(task, this.config.sameNamePolicy)),
+      finalNameFor: (dir, base, size, planned, task) =>
+        finalNameFor(dir, base, size, planned, effectivePolicy(task, this.config.sameNamePolicy)),
       progress: (task) => this.#onProgress(task),
     };
   }
@@ -157,6 +166,7 @@ export class TaskQueue {
       // 旧版本保存的任务没有自动重试字段
       t.retries ??= 0;
       t.retryAt ??= 0;
+      t.force ??= false;
       // 上次运行中被中断的任务：重新排队，引擎会按断点位图续传
       if (t.status === 'downloading') t.status = 'queued';
       t.partialPath = null;
@@ -169,37 +179,71 @@ export class TaskQueue {
     return writeJsonAtomic(this.file, { pausedAll: this.pausedAll, savedAt: Date.now(), tasks: this.tasks });
   }
 
-  /** 添加文件或文件夹。文件夹在后台递归展开，不阻塞返回。 */
-  async addItems(items) {
+  /** 预检选中的条目哪些已在本地：只查本地状态，不调百度接口；文件夹只计数不展开。 */
+  async precheck(items) {
     const list = (Array.isArray(items) ? items : [items]).filter((item) => item?.path);
-    if (!list.length) throw new Error('没有选择任何文件');
+    if (!list.length) throw Object.assign(new Error('没有选择任何文件'), { status: 400 });
+    const root = this.config.appFolder;
+    const results = [];
+    let folders = 0;
+    for (const item of list) {
+      if (!isUnderFolder(item.path, root)) {
+        throw Object.assign(new Error(`只能添加应用目录 ${root} 下的内容：${item.path}`), { status: 403 });
+      }
+      if (item.isdir) {
+        folders += 1;
+        continue;
+      }
+      const localPath = await findDownloaded({ tasks: this.tasks, config: this.config, entry: item });
+      results.push({ fsId: String(item.fsId ?? ''), path: item.path, downloaded: !!localPath, localPath });
+    }
+    return { results, folders };
+  }
+
+  /** 添加文件或文件夹。文件夹在后台递归展开，不阻塞返回。 */
+  async addItems(items, opts = {}) {
+    const list = (Array.isArray(items) ? items : [items]).filter((item) => item?.path);
+    if (!list.length) throw Object.assign(new Error('没有选择任何文件'), { status: 400 });
+    const skipDownloaded = opts.skipDownloaded === true;
+    const force = opts.force === true;
+    if (skipDownloaded && force) {
+      throw Object.assign(new Error('skipDownloaded 与 force 不能同时为 true'), { status: 400 });
+    }
     const root = this.config.appFolder;
     let added = 0;
     let folders = 0;
     let duplicates = 0;
+    let alreadyDownloaded = 0;
     for (const item of list) {
       // 只在用户授权的应用目录内工作，不尝试访问权限外目录
       if (!isUnderFolder(item.path, root)) throw new Error(`只能添加应用目录 ${root} 下的内容：${item.path}`);
       if (item.isdir) {
         folders += 1;
-        this.#expandFolder(item.path);
+        this.#expandFolder(item.path, { skipDownloaded, force });
         continue;
       }
-      if (this.#addFile(item, root.length)) added += 1;
+      const outcome = await this.#addFile(item, root.length, { skipDownloaded, force });
+      if (outcome === 'added') added += 1;
+      else if (outcome === 'downloaded') alreadyDownloaded += 1;
       else duplicates += 1;
     }
     this.#emitAll();
     this.saver.schedule();
     this.kick();
-    return { added, folders, duplicates };
+    return { added, folders, duplicates, alreadyDownloaded };
   }
 
-  #addFile(entry, rootLen) {
-    if (entry.isdir || !entry.path || entry.fsId == null) return false;
+  /** @returns {Promise<'added'|'duplicate'|'downloaded'>} */
+  async #addFile(entry, rootLen, { skipDownloaded = false, force = false } = {}) {
+    if (entry.isdir || !entry.path || entry.fsId == null) return 'duplicate';
     const fsId = String(entry.fsId);
     const existing = this.tasks.find((t) => t.fsId === fsId);
+    if (existing && (existing.status === 'queued' || existing.status === 'downloading')) return 'duplicate';
+    if (skipDownloaded) {
+      const localPath = await findDownloaded({ tasks: this.tasks, config: this.config, entry });
+      if (localPath) return 'downloaded';
+    }
     if (existing) {
-      if (existing.status === 'queued' || existing.status === 'downloading') return false;
       // 已结束/失败/暂停的任务被重新添加：重新排队，由同名策略决定是否真的再下一遍
       Object.assign(existing, {
         status: 'queued',
@@ -211,6 +255,7 @@ export class TaskQueue {
         finishedAt: null,
         progress: emptyProgress(),
         md5Check: null,
+        force,
         size: Number(entry.size) || existing.size,
         serverMtime: Number(entry.serverMtime) || existing.serverMtime,
         dlink: entry.dlink ?? existing.dlink,
@@ -219,14 +264,19 @@ export class TaskQueue {
         partialPath: null,
         sidecarPath: null,
       });
-      return true;
+      return 'added';
     }
-    this.tasks.push(newTask(entry, rootLen));
-    return true;
+    const task = newTask(entry, rootLen);
+    task.force = force;
+    this.tasks.push(task);
+    return 'added';
   }
 
-  #expandFolder(folderPath) {
-    const job = { id: randomId('j_'), path: folderPath, found: 0, added: 0, done: false, error: null, startedAt: Date.now() };
+  #expandFolder(folderPath, opts = {}) {
+    const job = {
+      id: randomId('j_'), path: folderPath, found: 0, added: 0, skippedDownloaded: 0,
+      done: false, error: null, startedAt: Date.now(),
+    };
     this.expansions.set(job.id, job);
     this.emit('expand', { ...job });
     this.log.info(`正在展开文件夹：${folderPath}`);
@@ -236,7 +286,9 @@ export class TaskQueue {
         for await (const entry of this.files.walk(folderPath)) {
           if (entry.isdir) continue;
           job.found += 1;
-          if (this.#addFile(entry, rootLen)) job.added += 1;
+          const outcome = await this.#addFile(entry, rootLen, opts);
+          if (outcome === 'added') job.added += 1;
+          else if (outcome === 'downloaded') job.skippedDownloaded += 1;
           // 边展开边开跑，不必等整个文件夹列完
           if (job.found % 20 === 0) {
             this.emit('expand', { ...job });
@@ -244,7 +296,8 @@ export class TaskQueue {
             this.kick();
           }
         }
-        this.log.info(`文件夹展开完成：${folderPath}，共 ${job.found} 个文件，新增 ${job.added} 个任务`);
+        const skippedNote = job.skippedDownloaded ? `，跳过 ${job.skippedDownloaded} 个已下载` : '';
+        this.log.info(`文件夹展开完成：${folderPath}，共 ${job.found} 个文件，新增 ${job.added} 个任务${skippedNote}`);
       } catch (err) {
         job.error = err.message;
         this.log.error(`展开文件夹失败：${folderPath}：${err.message}`);

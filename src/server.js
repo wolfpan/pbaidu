@@ -385,7 +385,13 @@ async function main() {
       return sendJson(res, 200, { ok: true, path: dir });
     }
 
-    if (route === 'POST /api/tasks') return sendJson(res, 200, await queue.addItems(body.items));
+    if (route === 'POST /api/tasks/precheck') return sendJson(res, 200, await queue.precheck(body.items));
+    if (route === 'POST /api/tasks') {
+      return sendJson(res, 200, await queue.addItems(body.items, {
+        skipDownloaded: body.skipDownloaded === true,
+        force: body.force === true,
+      }));
+    }
     if (route === 'POST /api/tasks/action') return sendJson(res, 200, queue.actionAll(body.action));
     const taskAction = /^\/api\/tasks\/([A-Za-z0-9_]+)\/action$/.exec(url.pathname);
     if (method === 'POST' && taskAction) {

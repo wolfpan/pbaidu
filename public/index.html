@@ -436,6 +436,26 @@
   </form>
 </dialog>
 
+<!-- 文件：已下载过的文件，下载前询问是否重新下载 -->
+<dialog class="modal" id="redownloadDialog" aria-labelledby="redownloadTitle">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h2 id="redownloadTitle">已下载过</h2>
+      <button class="btn icon" type="button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <p id="redownloadText"></p>
+      <p class="muted small" id="redownloadNote" hidden>文件夹内的文件同样处理</p>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" type="button" data-redownload="cancel">取消</button>
+      <button class="btn" type="button" data-redownload="skip" id="btnRedownloadSkip">跳过已下载</button>
+      <button class="btn primary" type="button" data-redownload="all" id="btnRedownloadAll">重新下载</button>
+    </div>
+    <div class="toasts modal-toasts"></div>
+  </div>
+</dialog>
+
 <!-- 本地文件：播放 / 预览 -->
 <dialog class="modal preview" id="previewDialog" aria-labelledby="previewTitle">
   <div class="modal-box">

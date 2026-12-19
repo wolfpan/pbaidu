@@ -427,3 +427,115 @@ test('任务队列：自动重试的次数和等待时间在重启后保留', as
     await close();
   }
 });
+
+/* ---------- 已下载文件提示 / 批量跳过 ---------- */
+
+test('任务队列：预检识别本地已下载文件，批量可跳过已下载', async () => {
+  const { queue, entry, close, dir } = await setup({ count: 3 });
+  try {
+    // 先下完 0、1
+    await queue.addItems([entry(0), entry(1)]);
+    await waitFor(() => queue.stats().done === 2, 15_000, '前两个下载完成');
+
+    const folder = { path: '/apps/pbaidu/album', isdir: true };
+    const pre = await queue.precheck([entry(0), entry(1), entry(2), folder]);
+    assert.equal(pre.folders, 1);
+    assert.equal(pre.results.length, 3);
+    assert.deepEqual(pre.results.map((r) => r.downloaded), [true, true, false]);
+    assert.equal(pre.results[0].localPath, path.join(dir, 'downloads', 'dir0', 'f0.bin'));
+    assert.equal(pre.results[2].localPath, null);
+
+    // 跳过已下载：只加入未下载的那个
+    const r = await queue.addItems([entry(0), entry(1), entry(2)], { skipDownloaded: true });
+    assert.deepEqual(r, { added: 1, folders: 0, duplicates: 0, alreadyDownloaded: 2 });
+    await waitFor(() => queue.stats().done === 3, 15_000, '未下载的完成');
+
+    // 清掉已完成任务后，本地文件仍在：依然识别为已下载
+    queue.actionAll('clearFinished');
+    assert.equal(queue.tasks.length, 0);
+    const pre2 = await queue.precheck([entry(0)]);
+    assert.equal(pre2.results[0].downloaded, true);
+    const r2 = await queue.addItems([entry(0)], { skipDownloaded: true });
+    assert.equal(r2.alreadyDownloaded, 1);
+    assert.equal(r2.added, 0);
+
+    // 越界路径 403，空选择 400，两个选项互斥
+    await assert.rejects(queue.precheck([{ fsId: '9', path: '/other/a.bin', size: 1 }]), (err) => err.status === 403);
+    await assert.rejects(queue.precheck([]), (err) => err.status === 400);
+    await assert.rejects(queue.addItems([entry(0)], { skipDownloaded: true, force: true }), (err) => err.status === 400);
+  } finally {
+    await close();
+  }
+});
+
+test('任务队列：明确重新下载时跳过类策略升级为另存，不覆盖原文件', async () => {
+  const { queue, entry, close, dir, payloads } = await setup({ count: 1 });
+  try {
+    await queue.addItems([entry(0)]);
+    await waitFor(() => queue.stats().done === 1, 15_000, '首次下载完成');
+    const task = queue.tasks[0];
+    const original = task.finalPath;
+    assert.equal(original, path.join(dir, 'downloads', 'dir0', 'f0.bin'));
+    assert.equal(task.force, false);
+
+    // 不带 force 重新添加：仍按 skip-if-same 被跳过（现状不变）
+    await queue.addItems([entry(0)]);
+    await waitFor(() => task.status === 'skipped', 10_000, '跳过');
+    assert.equal(task.finalPath, original);
+
+    // 带 force：真正重新下载，另存为 f0 (1).bin，原文件保留
+    const r = await queue.addItems([entry(0)], { force: true });
+    assert.equal(r.added, 1);
+    assert.equal(task.force, true);
+    await waitFor(() => task.status === 'done', 15_000, '重新下载完成');
+    assert.equal(task.finalPath, path.join(dir, 'downloads', 'dir0', 'f0 (1).bin'));
+    assert.ok((await fs.readFile(original)).equals(payloads[0]));
+    assert.ok((await fs.readFile(task.finalPath)).equals(payloads[0]));
+  } finally {
+    await close();
+  }
+});
+
+test('任务队列：覆盖策略下明确重新下载仍覆盖原文件', async () => {
+  const { queue, entry, close, payloads } = await setup({ count: 1, config: { sameNamePolicy: 'overwrite' } });
+  try {
+    await queue.addItems([entry(0)]);
+    await waitFor(() => queue.stats().done === 1, 15_000, '首次下载完成');
+    const task = queue.tasks[0];
+    const original = task.finalPath;
+    // 改掉本地文件内容，验证重新下载确实覆盖了它
+    await fs.writeFile(original, Buffer.alloc(payloads[0].length));
+    await queue.addItems([entry(0)], { force: true });
+    await waitFor(() => task.status === 'done', 15_000, '重新下载完成');
+    assert.equal(task.finalPath, original);
+    assert.ok((await fs.readFile(original)).equals(payloads[0]));
+  } finally {
+    await close();
+  }
+});
+
+test('任务队列：展开文件夹时跳过已下载的文件', async () => {
+  const { queue, close, dir } = await setup({
+    count: 3,
+    walkImpl: async function* walk() {
+      yield { fsId: '21', path: '/apps/pbaidu/album/a.bin', name: 'a.bin', size: 100_000, isdir: false };
+      yield { fsId: '22', path: '/apps/pbaidu/album/b.bin', name: 'b.bin', size: 100_000, isdir: false };
+      yield { fsId: '23', path: '/apps/pbaidu/album/c.bin', name: 'c.bin', size: 100_000, isdir: false };
+    },
+  });
+  try {
+    await fs.mkdir(path.join(dir, 'downloads', 'album'), { recursive: true });
+    await fs.writeFile(path.join(dir, 'downloads', 'album', 'a.bin'), Buffer.alloc(100_000));
+    const r = await queue.addItems([{ path: '/apps/pbaidu/album', isdir: true }], { skipDownloaded: true });
+    assert.equal(r.folders, 1);
+    await waitFor(() => queue.publicExpansions().length > 0 && queue.publicExpansions().every((j) => j.done), 15_000, '展开完成');
+    const job = queue.publicExpansions()[0];
+    assert.equal(job.found, 3);
+    assert.equal(job.added, 2);
+    assert.equal(job.skippedDownloaded, 1);
+    assert.deepEqual(queue.tasks.map((t) => t.fsId).sort(), ['22', '23']);
+    await waitFor(() => queue.stats().done === 2, 15_000, '其余完成');
+  } finally {
+    await close();
+  }
+});

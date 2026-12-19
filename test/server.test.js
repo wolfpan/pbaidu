@@ -47,6 +47,7 @@ async function startServer() {
   }
   return {
     base,
+    dir,
     close: async () => {
       if (child.exitCode === null) {
         const exited = new Promise((resolve) => child.once('exit', resolve));
@@ -88,6 +89,43 @@ test('下载地址出错时，错误信息能显示在页面的隐藏框架里�
     assert.equal(file.status, 200);
     assert.match(file.headers.get('content-disposition'), /^attachment;/);
     assert.equal(await file.text(), 'hello');
+  } finally {
+    await app.close();
+  }
+});
+
+test('下载前预检已下载文件，批量添加可跳过已下载', async () => {
+  const app = await startServer();
+  try {
+    const post = (pathname, body, withHeader = true) =>
+      fetch(`${app.base}${pathname}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(withHeader ? { 'X-PB': '1' } : {}) },
+        body: JSON.stringify(body),
+      });
+    const item = { fsId: '1', path: '/apps/pbaidu/a.txt', name: 'a.txt', size: 5 };
+    const pre = await post('/api/tasks/precheck', {
+      items: [item, { ...item, fsId: '2', size: 6 }, { path: '/apps/pbaidu/album', isdir: true }],
+    });
+    assert.equal(pre.status, 200);
+    const body = await pre.json();
+    assert.equal(body.folders, 1);
+    assert.deepEqual(body.results, [
+      { fsId: '1', path: '/apps/pbaidu/a.txt', downloaded: true, localPath: path.join(app.dir, 'downloads', 'a.txt') },
+      { fsId: '2', path: '/apps/pbaidu/a.txt', downloaded: false, localPath: null },
+    ]);
+
+    // 越界路径 403、空选择 400、缺校验请求头 403
+    assert.equal((await post('/api/tasks/precheck', { items: [{ fsId: '3', path: '/other/a.txt', size: 5 }] })).status, 403);
+    assert.equal((await post('/api/tasks/precheck', { items: [] })).status, 400);
+    assert.equal((await post('/api/tasks/precheck', { items: [item] }, false)).status, 403);
+
+    // 批量添加：skipDownloaded 透传，已下载的只计数不入队；两个选项互斥
+    const skipped = await post('/api/tasks', { items: [item], skipDownloaded: true });
+    assert.equal(skipped.status, 200);
+    assert.deepEqual(await skipped.json(), { added: 0, folders: 0, duplicates: 0, alreadyDownloaded: 1 });
+    const conflict = await post('/api/tasks', { items: [item], skipDownloaded: true, force: true });
+    assert.equal(conflict.status, 400);
   } finally {
     await app.close();
   }

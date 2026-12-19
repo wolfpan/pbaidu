@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { sanitizeName } from './sanitize.js';
 
-async function statOrNull(file) {
+export async function statOrNull(file) {
   try {
     return await fs.stat(file);
   } catch (err) {
